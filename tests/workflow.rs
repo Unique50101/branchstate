@@ -574,3 +574,35 @@ fn archive_hides_a_branch_without_discarding_state_or_snapshot_references() {
     );
     assert_eq!(fs::read_to_string(path).unwrap(), "unique changes");
 }
+
+#[test]
+fn project_verify_deduplicates_and_detects_missing_active_snapshot_objects() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    assert_eq!(go(p, &["project", "verify"])["unique_objects_checked"], 0);
+    go(
+        p,
+        &["snapshot", "create", "--name", "one", "--allow-nonatomic"],
+    );
+    go(
+        p,
+        &["snapshot", "create", "--name", "two", "--allow-nonatomic"],
+    );
+    let v = go(p, &["project", "verify"]);
+    assert_eq!(v["snapshots"], 2);
+    assert_eq!(
+        v["unique_objects_checked"],
+        go(p, &["storage", "status"])["objects"]
+    );
+    let objects = p.join(".branchstate/objects");
+    let missing = std::fs::read_dir(objects)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_file(missing).unwrap();
+    fail(p, &["project", "verify"], "verify referenced object");
+    assert_eq!(go(p, &["snapshot", "list"]).as_array().unwrap().len(), 2);
+}

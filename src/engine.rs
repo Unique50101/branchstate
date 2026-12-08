@@ -1021,6 +1021,68 @@ impl Engine {
         }
         Ok(out)
     }
+    /// Read-only integrity inspection. Unreferenced objects are not live
+    /// snapshot history, and intentionally are not treated as corruption.
+    pub fn project_verify(&self) -> Result<Value> {
+        let integrity: String = self
+            .db
+            .query_row("PRAGMA main.quick_check(1)", [], |r| r.get(0))
+            .context("metadata integrity check failed")?;
+        ensure!(integrity == "ok", "metadata integrity check failed");
+        let broken: i64 =
+            self.db
+                .query_row("select count(*) from pragma_foreign_key_check", [], |r| {
+                    r.get(0)
+                })?;
+        ensure!(broken == 0, "metadata contains invalid snapshot references");
+        let active = self.active()?;
+        let _ = self
+            .branch(&active)
+            .context("active branch is not available")?;
+        let mut names = self
+            .db
+            .prepare("select name from snapshots order by rowid")?;
+        let rows = names.query_map([], |r| r.get::<_, String>(0))?;
+        let mut count = 0u64;
+        let mut bytes = 0u64;
+        let mut verified = BTreeMap::new();
+        for name in rows {
+            let name = name?;
+            let (_, _, m) = self
+                .load(&name)
+                .with_context(|| format!("verify manifest {name}"))?;
+            count += 1;
+            for entry in m.entries {
+                if let Some(h) = entry.hash {
+                    match verified.entry(h) {
+                        std::collections::btree_map::Entry::Occupied(e) => {
+                            ensure!(*e.get() == entry.size, "conflicting object sizes")
+                        }
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            self.cas
+                                .read(e.key(), entry.size, &mut io::sink())
+                                .with_context(|| {
+                                    format!("verify referenced object in snapshot {name}")
+                                })?;
+                            bytes = bytes
+                                .checked_add(entry.size)
+                                .context("verified size overflow")?;
+                            e.insert(entry.size);
+                        }
+                    }
+                }
+            }
+        }
+        let incomplete: i64 = self.db.query_row(
+            "select count(*) from operations where status='running'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(
+            json!({"verified":true,"active_branch":active,"snapshots":count,"unique_objects_checked":verified.len(),"logical_unique_bytes_checked":bytes,"interrupted_operations":incomplete,"scope":"SQLite metadata and referenced objects; not live resource health or durability certification"}),
+        )
+    }
+
     pub fn storage(&self) -> Result<Value> {
         let objects = self.cas.objects()?;
         let snapshots = self.snapshots()?;

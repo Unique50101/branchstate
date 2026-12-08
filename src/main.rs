@@ -47,6 +47,8 @@ enum Command {
     #[command(subcommand)]
     Config(ConfigCmd),
     #[command(subcommand)]
+    Project(ProjectCmd),
+    #[command(subcommand)]
     Branch(BranchCmd),
     /// Switch the managed context only, not Git or user .env files.
     Checkout {
@@ -110,6 +112,11 @@ enum Command {
 #[derive(Subcommand)]
 enum ConfigCmd {
     Validate,
+}
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Check project metadata and every unique referenced snapshot object.
+    Verify,
 }
 #[derive(Subcommand)]
 enum BranchCmd {
@@ -269,6 +276,7 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
             let mut e = Engine::open(&root, &cfg)?;
             match other {
                 Command::Status => e.status()?,
+                Command::Project(ProjectCmd::Verify) => e.project_verify()?,
                 Command::Branch(BranchCmd::List) => json!(e.branches()?),
                 Command::Branch(BranchCmd::Archived) => json!(e.branches_by_archived(true)?),
                 Command::Branch(BranchCmd::Archive { name, .. }) => e.archive_branch(name, true)?,
