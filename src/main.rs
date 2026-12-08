@@ -158,6 +158,21 @@ enum BranchCmd {
 #[derive(Subcommand)]
 enum SnapshotCmd {
     List,
+    /// Protect a verified snapshot against deletion.
+    Pin {
+        name: String,
+    },
+    /// Remove explicit protection; references still prevent deletion.
+    Unpin {
+        name: String,
+    },
+    /// Preview which snapshots an age/order policy may remove. Never deletes.
+    Retention {
+        #[arg(long, default_value_t = 10)]
+        keep: usize,
+        #[arg(long, required = true)]
+        dry_run: bool,
+    },
     Inspect {
         name: String,
     },
@@ -309,6 +324,12 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                     e.snapshot(&b, name, *allow_nonatomic)?
                 }
                 Command::Snapshot(SnapshotCmd::List) => json!(e.snapshots()?),
+                Command::Snapshot(SnapshotCmd::Pin { name }) => e.snapshot_pin(name, true)?,
+                Command::Snapshot(SnapshotCmd::Unpin { name }) => e.snapshot_pin(name, false)?,
+                Command::Snapshot(SnapshotCmd::Retention { keep, .. }) => {
+                    e.retention_preview(*keep)?
+                }
+
                 Command::Snapshot(SnapshotCmd::Inspect { name }) => e.snap_inspect(name)?,
                 Command::Snapshot(SnapshotCmd::Verify { name }) => e.verify(name)?,
                 Command::Snapshot(SnapshotCmd::Delete { name, .. }) => e.snapshot_delete(name)?,

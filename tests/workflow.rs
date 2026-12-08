@@ -606,3 +606,41 @@ fn project_verify_deduplicates_and_detects_missing_active_snapshot_objects() {
     fail(p, &["project", "verify"], "verify referenced object");
     assert_eq!(go(p, &["snapshot", "list"]).as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn retention_preview_respects_pins_and_archived_branch_references() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    for n in ["pinned", "base", "candidate", "recent"] {
+        go(p, &["snapshot", "create", "--name", n, "--allow-nonatomic"]);
+    }
+    go(p, &["branch", "create", "old-branch", "--snapshot", "base"]);
+    go(p, &["branch", "archive", "old-branch", "--yes"]);
+    assert_eq!(go(p, &["snapshot", "pin", "pinned"])["changed"], true);
+    assert_eq!(go(p, &["snapshot", "pin", "pinned"])["changed"], false);
+    assert!(
+        go(p, &["snapshot", "list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["name"] == "pinned" && x["pinned"] == true)
+    );
+    fail(p, &["snapshot", "delete", "pinned", "--yes"], "pinned");
+    let plan = go(p, &["snapshot", "retention", "--keep", "1", "--dry-run"]);
+    assert_eq!(plan["candidates"], serde_json::json!(["candidate"]));
+    assert_eq!(plan["deleted"], 0);
+    assert_eq!(go(p, &["snapshot", "list"]).as_array().unwrap().len(), 4);
+    fail(
+        p,
+        &["snapshot", "retention", "--keep", "0", "--dry-run"],
+        "at least one",
+    );
+    go(p, &["snapshot", "unpin", "pinned"]);
+    assert_eq!(
+        go(p, &["snapshot", "retention", "--keep", "1", "--dry-run"])["candidates"],
+        serde_json::json!(["candidate", "pinned"])
+    );
+    go(p, &["snapshot", "delete", "pinned", "--yes"]);
+    fail(p, &["snapshot", "delete", "base", "--yes"], "referenced");
+}

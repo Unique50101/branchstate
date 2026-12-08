@@ -42,6 +42,7 @@ Use `branchstate branch rename experiment payment-test` to change the name witho
 - Compare three snapshots without applying changes using `branchstate merge base left right --dry-run`. SQLite compares whole artifacts, not schema or rows.
 - Use `branchstate recover list` after a process interruption, then `branchstate recover abort <operation-id> --yes` for the interrupted operation. Retry after review. Recovery preserves staging rather than deleting it.
 - Run `branchstate project verify` to check project metadata and every unique object referenced by its snapshots. It does not modify state or check live services.
+- Protect important snapshots with `branchstate snapshot pin baseline`. `branchstate snapshot retention --keep 5 --dry-run` lists older deletion candidates without removing anything; pins and live or archived branch references are always kept.
 - Check reclaimable immutable objects with `branchstate storage gc --dry-run`. `storage gc --yes` discards only objects not referenced by any verified manifest. `snapshot delete <name> --yes` refuses snapshots referenced by branches.
 
 ## The limits that matter

@@ -929,8 +929,95 @@ impl Engine {
             json!({"base":base,"left":left,"right":right,"preview":true,"changes":entries,"conflicts":conflicts,"note":"artifact-level classifications only; no ancestry inference, structural conflict validation, or writes"}),
         )
     }
+    fn snapshot_pinned(&self, id: &str) -> Result<bool> {
+        let found: i64 = self.db.query_row(
+            "select count(*) from settings where key=?1 and val='true'",
+            [format!("pinned:{id}")],
+            |r| r.get(0),
+        )?;
+        Ok(found == 1)
+    }
+
+    pub fn snapshot_pin(&mut self, name: &str, pin: bool) -> Result<Value> {
+        let (id, _, _) = self.load(name)?;
+        if self.snapshot_pinned(&id)? == pin {
+            return Ok(json!({"name":name,"pinned":pin,"changed":false}));
+        }
+        let op = self.begin(
+            if pin {
+                "snapshot-pin"
+            } else {
+                "snapshot-unpin"
+            },
+            name,
+        )?;
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            let key = format!("pinned:{id}");
+            if pin {
+                tx.execute("insert into settings(key,val) values (?1,'true')", [key])?;
+            } else {
+                tx.execute("delete from settings where key=?1", [key])?;
+            }
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(json!({"name":name,"pinned":pin,"changed":true}))
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+
+    pub fn retention_preview(&self, keep: usize) -> Result<Value> {
+        ensure!(
+            keep >= 1,
+            "retention must keep at least one recent snapshot"
+        );
+        let mut query = self.db.prepare(
+            "select s.name,
+              exists(select 1 from settings where key='pinned:' || s.id and val='true'),
+              exists(select 1 from branches where source_snapshot=s.id)
+             from snapshots s order by s.rowid desc",
+        )?;
+        let rows = query.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?;
+        let mut retained = vec![];
+        let mut candidates = vec![];
+        for (i, row) in rows.enumerate() {
+            let (name, pinned, needed) = row?;
+            let mut reasons = vec![];
+            if i < keep {
+                reasons.push("recent");
+            }
+            if pinned {
+                reasons.push("pinned");
+            }
+            if needed {
+                reasons.push("branch-reference");
+            }
+            if reasons.is_empty() {
+                candidates.push(name);
+            } else {
+                retained.push(json!({"name":name,"reasons":reasons}));
+            }
+        }
+        Ok(
+            json!({"dry_run":true,"keep_recent":keep,"candidates":candidates,"retained":retained,"deleted":0}),
+        )
+    }
+
     pub fn snapshot_delete(&mut self, name: &str) -> Result<Value> {
         let (id, _, _) = self.load(name)?;
+        ensure!(
+            !self.snapshot_pinned(&id)?,
+            "snapshot is pinned; unpin it before deleting"
+        );
         let n: i64 = self.db.query_row(
             "select count(*) from branches where source_snapshot=?1",
             [&id],
@@ -1017,7 +1104,7 @@ impl Engine {
             let (id, name, branch, created, manifest) = row?;
             let m: Manifest = serde_json::from_str(&manifest)?;
             validate(&m, &self.cfg)?;
-            out.push(json!({"name":name,"id":id,"branch":branch,"created":created,"consistency":m.consistency,"files":m.entries.iter().filter(|e|e.hash.is_some()).count(),"bytes":m.entries.iter().map(|e|e.size).sum::<u64>()}));
+            out.push(json!({"name":name,"id":id,"branch":branch,"created":created,"pinned":self.snapshot_pinned(&id)?,"consistency":m.consistency,"files":m.entries.iter().filter(|e|e.hash.is_some()).count(),"bytes":m.entries.iter().map(|e|e.size).sum::<u64>()}));
         }
         Ok(out)
     }
