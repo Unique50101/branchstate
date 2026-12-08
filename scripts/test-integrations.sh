@@ -23,3 +23,4 @@ npm --prefix packages/mcp-server test
 npm --prefix packages/vscode-extension test
 PYTHONPATH="$root/python/branchstate/src${PYTHONPATH:+:$PYTHONPATH}" \
   python3 -m unittest discover -s python/branchstate/tests
+python3 examples/messaging-branches/run.py "$binary"

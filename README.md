@@ -32,6 +32,8 @@ Open the displayed loopback URL on the machine running the process. Stop it with
 
 From your own project, add a [configuration](examples/sqlite-and-files/branchstate.yml), run `branchstate discover --dry-run` for hints, and check it with `branchstate config validate`. Only trusted development data should be registered.
 
+A runnable [synthetic messaging example](examples/messaging-branches/README.md) checks two independent branches and a verified restore for SQLite messages and file attachments.
+
 ## Safe iteration
 
 Use `branchstate branch rename experiment payment-test` to change the name without moving files. It preserves the active branch, snapshot associations and child relationships. `branchstate branch protect payment-test` blocks renaming that name; `main` is always protected. This does not set filesystem permissions or prevent writes from your app.
