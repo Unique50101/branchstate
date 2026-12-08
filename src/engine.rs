@@ -375,7 +375,7 @@ impl Engine {
         )
     }
     /// Derive a stable namespace from the catalog rather than shell, Git, or user input.
-    pub fn compose_plan(&self, name: &str) -> Result<Value> {
+    fn compose_project(&self, name: &str) -> Result<(Branch, String)> {
         let branch = self.branch(name)?;
         ensure!(
             branch.name != "main" && branch.generation != "source",
@@ -392,6 +392,10 @@ impl Engine {
         // this unambiguous and independent of both project and branch display names.
         let digest = Sha256::digest(format!("branchstate-compose-v1:{project_id}:{}", branch.id));
         let compose_name = format!("bs-{:x}", digest)[..43].to_owned();
+        Ok((branch, compose_name))
+    }
+    pub fn compose_plan(&self, name: &str) -> Result<Value> {
+        let (branch, compose_name) = self.compose_project(name)?;
         let resources = self
             .cfg
             .order()?
@@ -400,6 +404,45 @@ impl Engine {
             .collect::<Vec<_>>();
         Ok(
             json!({"branch":branch.name,"project_name":compose_name,"resources":resources,"docker_invoked":false,"compose_file_written":false,"scope":"namespace preview only; mounts, containers, and service isolation are not configured"}),
+        )
+    }
+    pub fn compose_render(
+        &self,
+        name: &str,
+        image: &str,
+        user: &str,
+        resources: &[String],
+    ) -> Result<Value> {
+        let (branch, compose_name) = self.compose_project(name)?;
+        self.verify_branch_catalog(&self.active()?)?;
+        ensure!(
+            !resources.is_empty() && resources.len() <= 64,
+            "select between 1 and 64 local-files mounts"
+        );
+        let mut bindings = BTreeMap::new();
+        for id in resources {
+            config::id(id)?;
+            let resource = self
+                .cfg
+                .resources
+                .get(id)
+                .context("unknown Compose mount resource")?;
+            ensure!(
+                resource.adapter == Adapter::LocalFiles,
+                "only local-files directories may be mounted"
+            );
+            let path = self.path_for(&branch, id)?;
+            safe_dir(&path)?;
+            ensure!(
+                bindings.insert(id.clone(), path).is_none(),
+                "duplicate Compose mount resource"
+            );
+        }
+        crate::compose::render(
+            &compose_name,
+            image,
+            user,
+            &bindings.into_iter().collect::<Vec<_>>(),
         )
     }
     fn clean_journal(&self) -> Result<()> {

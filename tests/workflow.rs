@@ -130,6 +130,135 @@ fn compose_names_are_distinct_stable_and_never_use_the_source() {
     );
     assert_eq!(go(p, &["status"])["active"], "main");
 }
+
+#[cfg(unix)]
+#[test]
+fn compose_render_outputs_only_explicit_readonly_managed_mounts() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["branch", "create", "one", "--snapshot", "base"]);
+    go(p, &["branch", "create", "two", "--snapshot", "base"]);
+    let image = format!(
+        "registry.example/project/test-image@sha256:{}",
+        "1".repeat(64)
+    );
+    let args = |branch| {
+        [
+            "compose",
+            "render",
+            "--branch",
+            branch,
+            "--image",
+            &image,
+            "--run-as",
+            "1000:1001",
+            "--mount",
+            "uploads",
+        ]
+    };
+    let a = go(p, &args("one"));
+    let b = go(p, &args("two"));
+    assert_eq!(
+        a["name"],
+        go(p, &["compose", "plan", "--branch", "one"])["project_name"]
+    );
+    assert_ne!(a["name"], b["name"]);
+    let service = &a["services"]["app"];
+    assert_eq!(service["image"], image);
+    assert_eq!(service["network_mode"], "none");
+    assert_eq!(service["pull_policy"], "never");
+    assert_eq!(service["user"], "1000:1001");
+    assert_eq!(service["cap_drop"], serde_json::json!(["ALL"]));
+    assert_eq!(service["volumes"].as_array().unwrap().len(), 1);
+    assert_eq!(service["volumes"][0]["read_only"], true);
+    assert_eq!(service["volumes"][0]["bind"]["create_host_path"], false);
+    assert_eq!(service["volumes"][0]["target"], "/branchstate/uploads");
+    let branch_mount = resource(p, "one", "uploads");
+    assert_eq!(
+        PathBuf::from(service["volumes"][0]["source"].as_str().unwrap()),
+        branch_mount
+    );
+    assert_ne!(
+        service["volumes"][0]["source"],
+        b["services"]["app"]["volumes"][0]["source"]
+    );
+    for key in [
+        "build",
+        "environment",
+        "env_file",
+        "ports",
+        "privileged",
+        "devices",
+    ] {
+        assert!(service.get(key).is_none());
+    }
+    assert!(a.get("include").is_none());
+    fail(p, &args("main"), "not eligible");
+    for (position, value, reason) in [
+        (5, "registry.example/project/image:latest", "pinned"),
+        (5, "${IMAGE}", "pinned"),
+        (7, "0:1001", "non-root"),
+        (7, "1000:0", "non-root"),
+        (9, "database", "only local-files"),
+        (9, "unknown", "unknown Compose mount"),
+        (9, "../uploads", "use lowercase"),
+    ] {
+        let mut command = args("one");
+        command[position] = value;
+        fail(p, &command, reason);
+    }
+    let mut duplicate = args("one").to_vec();
+    duplicate.extend(["--mount", "uploads"]);
+    fail(p, &duplicate, "duplicate Compose mount");
+    fs::rename(p.join("uploads"), p.join("separate-source")).unwrap();
+    go(p, &args("one")); // Source directories are not needed to render an existing branch.
+    fs::remove_dir_all(&branch_mount).unwrap();
+    std::os::unix::fs::symlink(p.join("separate-source"), branch_mount).unwrap();
+    fail(p, &args("one"), "symlink is not allowed");
+}
+
+#[cfg(unix)]
+#[test]
+fn compose_render_rejects_interpolation_in_host_paths() {
+    let d = tempfile::Builder::new()
+        .prefix("literal-$HOME-")
+        .tempdir()
+        .unwrap();
+    fs::write(d.path().join("branchstate.yml"), CONF).unwrap();
+    fs::create_dir(d.path().join("uploads")).unwrap();
+    Connection::open(d.path().join("demo.db"))
+        .unwrap()
+        .execute_batch("create table test(a)")
+        .unwrap();
+    go(d.path(), &["init"]);
+    go(
+        d.path(),
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(d.path(), &["branch", "create", "one", "--snapshot", "base"]);
+    let image = format!("docker.io/library/debian@sha256:{}", "1".repeat(64));
+    fail(
+        d.path(),
+        &[
+            "compose",
+            "render",
+            "--branch",
+            "one",
+            "--image",
+            &image,
+            "--run-as",
+            "1000:1000",
+            "--mount",
+            "uploads",
+        ],
+        "no interpolation characters",
+    );
+}
 #[test]
 fn branch_isolation_verified_restore_and_diff() {
     let d = fixture();

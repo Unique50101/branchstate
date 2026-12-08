@@ -48,13 +48,14 @@ Use `branchstate branch rename experiment payment-test` to change the name witho
 - Save a verified catalog copy with `branchstate project backup-metadata --output metadata-copy.sqlite3`. It contains catalog metadata, not snapshot objects or live resource data, and never overwrites an existing file. Automatic metadata restore is not implemented.
 - Check reclaimable immutable objects with `branchstate storage gc --dry-run`. `storage gc --yes` discards only objects not referenced by any verified manifest. `snapshot delete <name> --yes` refuses pinned snapshots and snapshots referenced by branches.
 - Preview a [Compose project name](https://docs.docker.com/compose/how-tos/project-name/) reserved for an isolated branch with `branchstate compose plan --branch experiment`. This read-only command doesn't find or read existing Compose manifests, connect to Docker, or create anything.
+- Generate a [read-only Compose job](docs/compose.md) for a trusted local image and selected branch files with `branchstate compose render`. BranchState only prints the manifest; it doesn't build images or start containers.
 
 ## The limits that matter
 
 - SQLite snapshots use the native backup API and include committed WAL changes. Files are captured sequentially: stop writers before capture for a meaningful application checkpoint. No cross-resource transaction guarantee.
 - SHA-256 objects are deduplicated and compressed, and checked during restore. This is not native database copy-on-write. Working branch files are separate copies, not a process security boundary.
 - The dashboard is read-only and local to the machine. No mutation API, users, remote access or service provisioning. Any same-machine program can reach the loopback listener.
-- Optional [managed PostgreSQL, Redis, and Valkey](docs/native-services.md) run with matching local tools on authenticated loopback. Running Compose environments and remote services is not supported.
+- Optional [managed PostgreSQL, Redis, and Valkey](docs/native-services.md) run with matching local tools on authenticated loopback. Compose-based database runtimes, multi-container coordination and remote services are not supported.
 - Export and import verified SQLite/file snapshots using `branchstate export baseline --output baseline.bsnap --allow-plaintext` and `branchstate import baseline.bsnap --name received`. Use a matching config in the destination project. No encryption or signature is provided; treat backups as private.
 
 [Development status](docs/development-status.md) · [Security model](docs/security-model.md) · [Market research](docs/market-research.md) · [Roadmap](ROADMAP.md)

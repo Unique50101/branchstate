@@ -1,5 +1,6 @@
 mod artifacts;
 mod cas;
+mod compose;
 mod config;
 mod engine;
 mod portable;
@@ -169,6 +170,18 @@ enum ComposeCmd {
         #[arg(long)]
         branch: String,
     },
+    /// Emit a Compose document for a trusted, local, digest-pinned container; never starts it.
+    Render {
+        #[arg(long)]
+        branch: String,
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        run_as: String,
+        /// Read-only local-files resource to mount at /branchstate/<resource>; repeat as needed.
+        #[arg(long, required = true)]
+        mount: Vec<String>,
+    },
 }
 #[derive(Subcommand)]
 enum SnapshotCmd {
@@ -325,6 +338,12 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                 Command::Branch(BranchCmd::Protect { name }) => e.protect_branch(name)?,
                 Command::Branch(BranchCmd::Inspect { name }) => e.inspect(name)?,
                 Command::Compose(ComposeCmd::Plan { branch }) => e.compose_plan(branch)?,
+                Command::Compose(ComposeCmd::Render {
+                    branch,
+                    image,
+                    run_as,
+                    mount,
+                }) => e.compose_render(branch, image, run_as, mount)?,
                 Command::Branch(BranchCmd::Create {
                     name,
                     from,
