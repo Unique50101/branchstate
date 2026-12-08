@@ -5,6 +5,7 @@ from json import JSONDecodeError, loads
 from os import PathLike, name as os_name
 from pathlib import Path
 import re
+from stat import S_ISDIR, S_ISREG, S_ISLNK
 from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired
 from threading import Thread
 from typing import TypeAlias, cast
@@ -28,15 +29,38 @@ def _id(value: str, label: str) -> str:
     return value
 
 
-def _scope(root: Path, config: str) -> None:
-    config_file = root / config
-    # For initialization, the file may not exist. Its parent still has to be in the project.
-    # Inspect all components independently so a symlink cannot change the configured path.
-    candidate = config_file
-    while candidate != root:
-        if candidate.is_symlink() or not candidate.resolve().is_relative_to(root):
-            raise BranchStateError("config_scope", "The configured file must stay inside the project without symlinks.")
-        candidate = candidate.parent
+def _project_file(value: str, label: str) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= 512 or not all(
+        re.fullmatch("[a-zA-Z0-9_][a-zA-Z0-9._-]*", part) for part in value.split("/")
+    ):
+        raise ValueError(f"{label} must be a project-relative filename")
+    return value
+
+
+def _scope(root: Path, filename: str, code: str, *, optional: bool = False) -> None:
+    message = "The file must be a regular file inside the project without symlinks."
+    parts = filename.split("/")
+    candidate = root
+    for i, part in enumerate(parts):
+        candidate /= part
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            if optional:
+                return
+            raise BranchStateError(code, message) from None
+        except (OSError, RuntimeError):
+            raise BranchStateError(code, message) from None
+        expected_type = S_ISREG if i == len(parts) - 1 else S_ISDIR
+        if (S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                or not expected_type(info.st_mode)):
+            raise BranchStateError(code, message)
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise BranchStateError(code, message) from None
+        if not resolved.is_relative_to(root):
+            raise BranchStateError(code, message)
 
 
 class BranchState:
@@ -50,16 +74,15 @@ class BranchState:
             raise ValueError("binary must point to a file and project_dir to a directory")
         if os_name == "nt" and self._binary.suffix.lower() != ".exe":
             raise ValueError("binary must be a BranchState .exe on Windows")
-        if not isinstance(config, str) or not 1 <= len(config) <= 512 or not all(
-            re.fullmatch("[a-zA-Z0-9_][a-zA-Z0-9._-]*", part) for part in config.split("/")
-        ):
-            raise ValueError("config must be a project-relative filename")
+        _project_file(config, "config")
         if isinstance(timeout, bool) or not isinstance(timeout, (float, int)) or not 0.1 <= timeout <= 120:
             raise ValueError("timeout must be between 0.1 and 120 seconds")
         self._config, self._timeout = config, timeout
 
-    def _run(self, *args: str) -> JsonValue:
-        _scope(self._root, self._config)
+    def _run(self, *args: str, input_file: str | None = None) -> JsonValue:
+        _scope(self._root, self._config, "config_scope", optional=True)
+        if input_file is not None:
+            _scope(self._root, input_file, "input_scope")
         command = [str(self._binary), "--project-dir", str(self._root), "--config", self._config, "--json", *args]
         try:
             child = Popen(command, cwd=self._root, stdin=DEVNULL, stdout=PIPE, stderr=DEVNULL, shell=False)
@@ -115,6 +138,17 @@ class BranchState:
     def doctor(self) -> JsonValue:
         return self._run("doctor")
 
+    def verify_project(self) -> JsonValue:
+        return self._run("project", "verify")
+
+    def verify_metadata_backup(self, file: str) -> JsonValue:
+        input_file = _project_file(file, "backup")
+        return self._run("project", "verify-metadata-backup", "--input", input_file, input_file=input_file)
+
+    def preview_metadata_restore(self, file: str) -> JsonValue:
+        input_file = _project_file(file, "backup")
+        return self._run("project", "preview-metadata-restore", "--input", input_file, input_file=input_file)
+
     def discover(self) -> JsonValue:
         return self._run("discover", "--dry-run")
 
@@ -150,6 +184,14 @@ class BranchState:
 
     def recovery_status(self) -> JsonValue:
         return self._run("recover", "list")
+
+    def recovery_inventory(self) -> JsonValue:
+        return self._run("recover", "inventory")
+
+    def rehearse_migration(self, snapshot: str, *, resource: str, script: str) -> JsonValue:
+        input_file = _project_file(script, "migration script")
+        return self._run("migration", "rehearse", _id(snapshot, "snapshot"), "--resource", _id(resource, "resource"),
+                         "--script", input_file, input_file=input_file)
 
     def create_snapshot(self, name: str, *, branch: str | None = None,
                         allow_non_atomic: bool = False) -> JsonValue:

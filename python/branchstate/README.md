@@ -23,6 +23,8 @@ print(workspace.verify_snapshot("before-change"))
 workspace.restore_to_new_branch("before-change", "experiment")
 ```
 
+Read-only checks are available with `verify_project()` and `recovery_inventory()`. Use `verify_metadata_backup("backup.sqlite3")` and `preview_metadata_restore("backup.sqlite3")` for an existing catalog copy. `rehearse_migration("before-change", resource="database", script="migrations/change.sql")` checks trusted SQL on a disposable SQLite copy, never a working database. Backup and migration arguments must be project-relative existing files, without symlinks.
+
 Calls return JSON data. The SDK does not expose arbitrary commands, overwrite,
 destructive cleanup or merge execution. CLI stderr is never returned from the
 wrapper. A timeout does not guarantee rollback; inspect the CLI operation
