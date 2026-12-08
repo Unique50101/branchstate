@@ -2,30 +2,74 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "BranchState local development configuration v1",
   "type": "object",
-  "required": ["version", "project"],
+  "required": [
+    "version",
+    "project"
+  ],
   "additionalProperties": false,
   "properties": {
-    "version": {"const": 1},
+    "version": {
+      "const": 1
+    },
     "project": {
-      "type": "object", "additionalProperties": false,
-      "required": ["name", "environment"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "environment"
+      ],
       "properties": {
-        "name": {"$ref": "#/$defs/id"},
-        "environment": {"const": "development"}
+        "name": {
+          "$ref": "#/$defs/id"
+        },
+        "environment": {
+          "const": "development"
+        }
       }
     },
     "resources": {
-      "type": "object", "maxProperties": 64,
-      "propertyNames": {"$ref": "#/$defs/id"},
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
       "additionalProperties": {
-        "type": "object", "required": ["adapter", "path"], "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adapter",
+          "path"
+        ],
+        "additionalProperties": false,
         "properties": {
-          "adapter": {"enum": ["local-files", "sqlite"]},
-          "path": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Project-relative regular path; checked at runtime for traversal, symlinks, and reserved names."},
-          "depends_on": {"type": "array", "items": {"$ref": "#/$defs/id"}}
+          "adapter": {
+            "enum": [
+              "local-files",
+              "sqlite",
+              "postgresql",
+              "redis",
+              "valkey"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Project-relative regular path; checked at runtime for traversal, symlinks, and reserved names. For PostgreSQL/Redis/Valkey, use services/<resource-id>; resolved to an engine-owned directory."
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            }
+          }
         }
       }
     }
   },
-  "$defs": {"id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"}}
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    }
+  }
 }

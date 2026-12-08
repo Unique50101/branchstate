@@ -3,6 +3,7 @@ mod cas;
 mod config;
 mod engine;
 mod portable;
+mod services;
 mod sqlite_diff;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -95,6 +96,8 @@ enum Command {
         dry_run: bool,
     },
     #[command(subcommand)]
+    Service(ServiceCmd),
+    #[command(subcommand)]
     Storage(StorageCmd),
     #[command(subcommand)]
     Recover(RecoverCmd),
@@ -145,6 +148,20 @@ enum SnapshotCmd {
         branch: Option<String>,
         #[arg(long)]
         allow_nonatomic: bool,
+    },
+}
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Explicitly create the configured main-branch development service.
+    Provision { resource: String },
+    /// Run a managed service on loopback while waiting for Enter or EOF.
+    Run {
+        resource: String,
+        #[arg(long)]
+        branch: Option<String>,
+        /// Expose the ephemeral app-only password to the terminal. Never pipe to shared logs.
+        #[arg(long, required = true)]
+        show_endpoint: bool,
     },
 }
 #[derive(Subcommand)]
@@ -200,7 +217,27 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
         }
         Command::Discover { .. } => discover(&root),
         Command::Doctor => {
-            json!({"branchstate":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"adapters":["local-files","sqlite"],"dashboard_assets":!UI.is_empty(),"connections_made":false})
+            json!({"branchstate":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"adapters":["local-files","sqlite","postgresql","redis","valkey"],"native_services_require_matching_host_tools":true,"dashboard_assets":!UI.is_empty(),"connections_made":false})
+        }
+        Command::Service(ServiceCmd::Run {
+            resource, branch, ..
+        }) => {
+            let project = Engine::open(&root, &cfg)?;
+            let b = branch.clone().map(Ok).unwrap_or_else(|| project.active())?;
+            let (directory, kind) = project.service_target(&b, resource)?;
+            drop(project);
+            services::with_running(&directory, kind, |endpoint| {
+                use std::io::Write;
+                println!(
+                    "{}",
+                    json!({"host":"127.0.0.1","port":endpoint.port,"username":endpoint.user,"database":endpoint.database,"password":endpoint.password(),"notice":"Ephemeral app credentials; press Enter to checkpoint and stop."})
+                );
+                std::io::stdout().flush()?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                Ok(())
+            })?;
+            return Ok(None);
         }
         Command::Dashboard { port } => {
             let _ = Engine::open(&root, &cfg)?;
@@ -255,6 +292,9 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                 } => e.export_snapshot(snapshot, &root.join(output))?,
                 Command::Import { bundle, name } => e.import_snapshot(name, &root.join(bundle))?,
 
+                Command::Service(ServiceCmd::Provision { resource }) => {
+                    e.provision_service(resource)?
+                }
                 Command::Storage(StorageCmd::Status) => e.storage()?,
                 Command::Storage(StorageCmd::Gc { yes, .. }) => e.gc(*yes)?,
                 Command::Merge {

@@ -36,6 +36,15 @@ pub struct Resource {
 pub enum Adapter {
     LocalFiles,
     Sqlite,
+    Postgresql,
+    Redis,
+    Valkey,
+}
+
+impl Adapter {
+    pub fn service(self) -> bool {
+        matches!(self, Self::Postgresql | Self::Redis | Self::Valkey)
+    }
 }
 
 pub fn id(s: &str) -> Result<()> {
@@ -185,6 +194,12 @@ impl Config {
         for (k, r) in &self.resources {
             id(k)?;
             path(&r.path)?;
+            if r.adapter.service() {
+                ensure!(
+                    portable(&r.path) == format!("services/{k}"),
+                    "use the managed logical path services/{k} for native services"
+                );
+            }
         }
         let all = self
             .resources

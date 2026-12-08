@@ -210,9 +210,72 @@ impl Engine {
             .query_map([], row_branch)?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub fn provision_service(&mut self, id: &str) -> Result<Value> {
+        config::id(id)?;
+        let r = self.cfg.resources.get(id).context("unknown resource")?;
+        ensure!(
+            r.adapter.service(),
+            "resource is not a managed native service"
+        );
+        let kind = r.adapter;
+        let existing: i64 = self.db.query_row(
+            "select count(*) from settings where key=?1",
+            [format!("service:{id}")],
+            |r| r.get(0),
+        )?;
+        ensure!(existing == 0, "resource already provisioned");
+        let base = self.data.join("work");
+        let op = self.begin("service-provision", id)?;
+        let result = (|| {
+            let temp = base.join(&op);
+            crate::services::provision(&temp, kind)?;
+            sync_dir(&base)?;
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "insert into settings(key,val) values (?1,?2)",
+                params![format!("service:{id}"), op],
+            )?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(json!({"resource":id,"adapter":kind,"branch":"main","provisioned":true}))
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+
+    pub fn service_target(&self, branch: &str, id: &str) -> Result<(PathBuf, Adapter)> {
+        config::id(id)?;
+        self.clean_journal()?;
+        let adapter = self
+            .cfg
+            .resources
+            .get(id)
+            .context("unknown resource")?
+            .adapter;
+        ensure!(
+            adapter.service(),
+            "resource is not a managed native service"
+        );
+        Ok((self.path_for(&self.branch(branch)?, id)?, adapter))
+    }
+
     fn path_for(&self, branch: &Branch, id: &str) -> Result<PathBuf> {
         let r = &self.cfg.resources[id];
         if branch.generation == "source" {
+            if r.adapter.service() {
+                let generation = self
+                    .get(&format!("service:{id}"))
+                    .context("run service provision for this resource first")?;
+                ensure!(
+                    valid_uuid(&generation),
+                    "invalid managed service generation"
+                );
+                let p = self.data.join("work").join(generation);
+                safe_dir(&p)?;
+                return Ok(p);
+            }
             return config::scoped(&self.root, &r.path);
         }
         ensure!(
@@ -340,6 +403,23 @@ impl Engine {
                         resource: id,
                         path: String::new(),
                         adapter: r.adapter,
+                        hash: Some(hash),
+                        size,
+                        executable: false,
+                    });
+                }
+                kind => {
+                    let area = tempfile::tempdir_in(&self.data)?;
+                    let backup = area.path().join("native.snapshot");
+                    crate::services::capture(&source, &backup, kind)?;
+                    crate::services::verify(&backup, kind)?;
+                    let (hash, size) = self.cas.put(&backup)?;
+                    total = total.checked_add(size).context("snapshot size overflow")?;
+                    ensure!(total <= TOTAL, "snapshot exceeds 4 GiB limit");
+                    manifest.entries.push(Entry {
+                        resource: id,
+                        path: String::new(),
+                        adapter: kind,
                         hash: Some(hash),
                         size,
                         executable: false,
@@ -509,6 +589,23 @@ impl Engine {
             } else {
                 root.join(&e.resource).join(&e.path)
             };
+            if e.adapter.service() {
+                let area = tempfile::tempdir_in(&self.data)?;
+                let backup = area.path().join("native.snapshot");
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&backup)?;
+                self.cas.read(
+                    e.hash.as_deref().context("native artifact missing")?,
+                    e.size,
+                    &mut f,
+                )?;
+                f.sync_all()?;
+                drop(f);
+                crate::services::restore(&backup, &target, e.adapter)?;
+                continue;
+            }
             if let Some(h) = &e.hash {
                 let mut f = OpenOptions::new()
                     .write(true)
@@ -701,6 +798,10 @@ impl Engine {
     }
     pub fn export_snapshot(&self, name: &str, out: &Path) -> Result<Value> {
         let (id, _, m) = self.load(name)?;
+        ensure!(
+            !m.entries.iter().any(|e| e.adapter.service()),
+            "portable native service dumps are not supported"
+        );
         self.verify_manifest(&m)?;
         let n = crate::portable::export(&self.cas, &m, out)?;
         Ok(json!({"id":id,"name":name,"path":out,"bytes":n,"plaintext":true}))
@@ -716,6 +817,10 @@ impl Engine {
         ensure!(exists == 0, "snapshot name already exists");
         let (f, m) = crate::portable::read_header(input)?;
         validate(&m, &self.cfg)?;
+        ensure!(
+            !m.entries.iter().any(|e| e.adapter.service()),
+            "external native service dumps are not trusted and cannot be imported"
+        );
         let op = self.begin("snapshot-import", name)?;
         let result = (|| {
             crate::portable::ingest(f, &m, &self.cas, &self.data)?;
@@ -890,7 +995,7 @@ fn validate(m: &Manifest, cfg: &Config) -> Result<()> {
         if e.path.is_empty() {
             ensure!(roots.insert(&e.resource), "duplicate resource root");
             ensure!(
-                (e.adapter == Adapter::Sqlite) == e.hash.is_some(),
+                (e.adapter != Adapter::LocalFiles) == e.hash.is_some(),
                 "invalid resource root"
             );
         } else {

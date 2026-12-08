@@ -2,7 +2,7 @@
 
 **Branch everything. Experiment without fear.** A local-first application-state branching preview from Unique Open Sources. BranchState captures SQLite databases and local files, then restores them into separate writable environments without overwriting the source.
 
-**Status: v0.1.0-alpha.1 (development preview).** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The downloadable build was tested on Linux x86-64 (glibc 2.39 or newer); the Windows and macOS workflow is prepared, not verified.
+**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. Linux x86-64 is validated; the Windows and macOS workflow is prepared, not verified.
 
 ## Quick start
 
@@ -45,7 +45,7 @@ From your own project, add a [configuration](examples/sqlite-and-files/branchsta
 - SQLite snapshots use the native backup API and include committed WAL changes. Files are captured sequentially: stop writers before capture for a meaningful application checkpoint. No cross-resource transaction guarantee.
 - SHA-256 objects are deduplicated and compressed, and checked during restore. This is not native database copy-on-write. Working branch files are separate copies, not a process security boundary.
 - The dashboard is read-only and local to the machine. No mutation API, users, remote access or service provisioning. Any same-machine program can reach the loopback listener.
-- This preview doesn't provision PostgreSQL, Redis or Docker Compose environments. The independent PostgreSQL/Redis services lab was verified on Linux loopback; it is not engine integration.
-- Snapshots are not encrypted. Filename exclusions are not a DLP guarantee. No package registry publication or production release has been verified.
+- Optional [managed PostgreSQL, Redis, and Valkey](docs/native-services.md) run with matching local tools on authenticated loopback. Compose and remote services are not supported.
+- Export and import verified SQLite/file snapshots using `branchstate export baseline --output baseline.bsnap --allow-plaintext` and `branchstate import baseline.bsnap --name received`. Use a matching config in the destination project. No encryption or signature is provided; treat backups as private.
 
 [Development status](docs/development-status.md) · [Security model](docs/security-model.md) · [Market research](docs/market-research.md) · [Roadmap](ROADMAP.md)
