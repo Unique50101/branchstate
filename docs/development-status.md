@@ -1,19 +1,21 @@
-# Development status: v0.1.0-alpha.1
+# Development status
 
-| Area | Status |
+BranchState is public source under development. There is no public release, published package, marketplace listing, or production readiness claim. Windows, macOS, and Linux passed the [source build and test matrix for commit 0c9fbe0](https://github.com/Unique50101/branchstate/actions/runs/48052303491). The native-service acceptance evidence below is narrower than that matrix.
+
+| Area | Implemented and verified scope |
 |---|---|
-| Rust CLI, strict JSON/YAML config, discovery hints, resource order | Implemented |
-| Local SQLite metadata, job history, advisory process lock | Implemented |
-| SHA-256/zstd object store and incremental artifact deduplication | Implemented; full SQLite logical state is captured, not incremental pages |
-| Local-files and SQLite snapshot and new-branch restore | Implemented |
-| Artifact diff and three-way conflict preview | Implemented; no database row diff or automatically applied merge |
-| Snapshot deletion and immutable-object garbage collection | Implemented; no destructive branch working-directory cleanup |
-| Crash recovery | Abort and retry supported; resumable operation phases and stale stage pruning are not implemented |
-| Dashboard and local API | Read-only status, branches, timeline, journal and storage |
-| PostgreSQL, Redis, Compose | Not integrated. The services lab is separate from the engine |
-| Other adapters, migration harness, portability, crypto, agent orchestration, SDKs, MCP, marketplace packages | Not implemented |
-| CI, hosting and package publication | Workflow files only; no remote run or public install verified |
+| CLI and isolation | Strict JSON/YAML config, read-only discovery hints, SQLite metadata, advisory lock, operation journal, protected branches, reversible archiving, and new-branch restore. BranchState does not switch Git or silently redirect an application. |
+| Storage | SHA-256/zstd object store with artifact deduplication, integrity checks, pinned snapshots, retention preview, safe garbage collection, and verified metadata backup. Metadata backups do not include snapshots or live data. |
+| Local files and SQLite | Managed copies, WAL-aware SQLite backup, verified restoration, and plaintext portable bundles. Ordinary artifact diff and three-way preview do not apply changes. A separate SQLite query compares schema identifiers and counts keyed-row changes without returning values. |
+| PostgreSQL, Redis, Valkey | [Managed local adapters](native-services.md) use distinct working directories and temporary app-only credentials on authenticated loopback. The [native acceptance script](../scripts/verify-native-workflow.py) passed on Linux with PostgreSQL 17.12, Redis 8.0.2 and Valkey 8.1.1. Native Windows/macOS service binaries were not tested. |
+| Recovery | An interrupted snapshot can be detected, aborted and retried. Unpublished staging is not treated as a working branch. This is not a verified power-loss guarantee or resumable rollback for all operations. |
+| Dashboard and local API | Read-only status, ancestry, archive, timeline, journal and storage. [Screenshots](../assets/screenshots/) show a real local workflow. |
+| Integrations | Source exists for the [JS/TS SDK](../packages/javascript-sdk/README.md), [Python SDK](../python/branchstate/README.md), [VS Code extension](../packages/vscode-extension/README.md), [GitHub Action](../packages/github-action/README.md) and [read-only MCP server](../packages/mcp-server/README.md). Linux CI exercises the dependency-free integrations against the CLI. Those tests do not certify public registry installs or desktop extension-host behavior. |
 
-This alpha does not meet the full stable-core acceptance checklist.
+## Still open
 
-Linux x86-64 verification: 11 Rust tests including a real process interruption, browser checks against the Rust API, and a native synthetic PostgreSQL 17.12 / Redis 8.0.2 lab isolated on loopback. See [the measured Linux run](benchmark-linux.json) and [dashboard screenshots](../assets/screenshots/). GitHub CI was not run. No test coverage percentage is claimed.
+- Generated Docker Compose environments, application health coordination, additional adapters, and multi-service point-in-time consistency. Current service checkpoints are sequential, not atomic.
+- Encryption, automatic metadata restore, migration rehearsals, applied merges, broader recovery testing, agent orchestration and stronger host isolation.
+- Cross-platform installation from signed release artifacts, external package and marketplace validation, and a wider security and durability review.
+
+The figures in the [Linux benchmark](benchmark-linux.json) describe an earlier SQLite/files fixture, not native-server scalability. The [specification audit](spec-audit.md) is a historical baseline, not this living status. Use the [roadmap](../ROADMAP.md) and [stable release checklist](release-checklist.md) for remaining work.

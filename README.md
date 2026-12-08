@@ -1,12 +1,12 @@
 # BranchState
 
-**Branch everything. Experiment without fear.** A local-first application-state branching preview from Unique Open Sources. BranchState captures SQLite databases and local files, then restores them into separate writable environments without overwriting the source.
+**Branch everything. Experiment without fear.** A local-first application-state branching toolkit from Unique Open Sources. BranchState snapshots SQLite and local files, with optional managed PostgreSQL, Redis and Valkey adapters. Restores go into separate writable environments without overwriting the source.
 
-**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. Linux x86-64 is validated; the Windows and macOS workflow is prepared, not verified.
+**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The [source build and test matrix](https://github.com/Unique50101/branchstate/actions/runs/48052303491) has passed on Linux, macOS and Windows. This does not verify installers or native-service operation on all three platforms.
 
 ## Quick start
 
-Use an extracted Linux preview binary, or build it from the source directory with Rust, a C toolchain and Node 24:
+Build from source with Rust, a C toolchain and Node 24:
 
 ```sh
 npm --prefix packages/dashboard run build
@@ -39,12 +39,12 @@ Use `branchstate branch rename experiment payment-test` to change the name witho
 - Use `branchstate branch archive payment-test --yes` to hide an inactive, unprotected branch without deleting its data or snapshots. `branchstate branch archived` lists archived branches, and `branchstate branch unarchive payment-test` brings one back. Archiving does not release disk space or stop a running service.
 - Capture a changed branch with `branchstate snapshot create --branch experiment --name changed --allow-nonatomic` and compare with `branchstate diff baseline changed`.
 - Restore into a new branch with `branchstate restore baseline --new-branch restored`. The preview never restores over an existing branch.
-- Compare three snapshots without applying changes using `branchstate merge base left right --dry-run`. SQLite compares whole artifacts, not schema or rows.
+- Compare three snapshots without applying changes using `branchstate merge base left right --dry-run`. Artifact diffs do not compare database rows. For SQLite schema identifiers or changed row counts on a keyed table, use `branchstate sql-diff`.
 - Use `branchstate recover list` after a process interruption, then `branchstate recover abort <operation-id> --yes` for the interrupted operation. Retry after review. Recovery preserves staging rather than deleting it.
 - Run `branchstate project verify` to check project metadata and every unique object referenced by its snapshots. It does not modify state or check live services.
 - Protect important snapshots with `branchstate snapshot pin baseline`. `branchstate snapshot retention --keep 5 --dry-run` lists older deletion candidates without removing anything; pins and live or archived branch references are always kept.
 - Save a verified catalog copy with `branchstate project backup-metadata --output metadata-copy.sqlite3`. It contains catalog metadata, not snapshot objects or live resource data, and never overwrites an existing file. Automatic metadata restore is not implemented.
-- Check reclaimable immutable objects with `branchstate storage gc --dry-run`. `storage gc --yes` discards only objects not referenced by any verified manifest. `snapshot delete <name> --yes` refuses snapshots referenced by branches.
+- Check reclaimable immutable objects with `branchstate storage gc --dry-run`. `storage gc --yes` discards only objects not referenced by any verified manifest. `snapshot delete <name> --yes` refuses pinned snapshots and snapshots referenced by branches.
 
 ## The limits that matter
 
