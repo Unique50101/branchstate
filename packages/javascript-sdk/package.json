@@ -1,0 +1,13 @@
+{
+  "name": "@uniqueoss/branchstate-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local JavaScript SDK for the BranchState CLI",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "README.md"],
+  "scripts": { "test": "node --test" }
+}
