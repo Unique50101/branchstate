@@ -1144,13 +1144,14 @@ impl Engine {
         result
     }
     pub fn export_snapshot(&self, name: &str, out: &Path) -> Result<Value> {
+        let out = self.external_output(out)?;
         let (id, _, m) = self.load(name)?;
         ensure!(
             !m.entries.iter().any(|e| e.adapter.service()),
             "portable native service dumps are not supported"
         );
         self.verify_manifest(&m)?;
-        let n = crate::portable::export(&self.cas, &m, out)?;
+        let n = crate::portable::export(&self.cas, &m, &out)?;
         Ok(json!({"id":id,"name":name,"path":out,"bytes":n,"plaintext":true}))
     }
 
@@ -1211,21 +1212,48 @@ impl Engine {
         }
         Ok(out)
     }
-    pub fn backup_metadata(&self, output: &Path) -> Result<Value> {
-        let name = output
-            .file_name()
-            .context("metadata backup output must name a file")?;
+    fn external_output(&self, output: &Path) -> Result<PathBuf> {
+        let name = output.file_name().context("output must name a file")?;
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .canonicalize()
-            .context("metadata backup output directory was not found")?;
-        ensure!(
-            !parent.starts_with(self.data.canonicalize()?),
-            "metadata backups must be outside the managed state directory"
-        );
+            .context("output directory was not found")?;
         let target = parent.join(name);
+        ensure!(
+            !casefolded_path_prefix(&target, &self.data.canonicalize()?),
+            "output must be outside the managed state directory"
+        );
+        // Refuse to write private portable dumps into files that the next
+        // checkpoint would capture, or to a missing live SQLite source name.
+        for resource in self.cfg.resources.values().filter(|r| !r.adapter.service()) {
+            let declared = self.root.join(&resource.path);
+            let resolved = declared.canonicalize().ok().or_else(|| {
+                Some(
+                    declared
+                        .parent()?
+                        .canonicalize()
+                        .ok()?
+                        .join(declared.file_name()?),
+                )
+            });
+            ensure!(
+                !casefolded_path_prefix(&target, &declared)
+                    && resolved
+                        .as_ref()
+                        .is_none_or(|base| !casefolded_path_prefix(&target, base)),
+                "output must be outside configured source resources"
+            );
+        }
+        Ok(target)
+    }
+
+    pub fn backup_metadata(&self, output: &Path) -> Result<Value> {
+        let target = self.external_output(output)?;
+        let parent = target
+            .parent()
+            .context("metadata backup output must name a file")?;
         match fs::symlink_metadata(&target) {
             Ok(_) => {
                 anyhow::bail!("metadata backup destination exists; it will not be overwritten")
@@ -1233,18 +1261,18 @@ impl Engine {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e).context("cannot inspect metadata backup destination"),
         }
-        let scratch = tempfile::tempdir_in(&parent)?;
+        let scratch = tempfile::tempdir_in(parent)?;
         let stage = scratch.path().join("metadata.sqlite3");
         artifacts::capture_sqlite(&self.data.join("meta.sqlite3"), &stage)?;
         let mut checked = File::open(&stage)?;
-        let mut candidate = tempfile::NamedTempFile::new_in(&parent)?;
+        let mut candidate = tempfile::NamedTempFile::new_in(parent)?;
         let bytes = io::copy(&mut checked, &mut candidate)?;
         candidate.as_file().sync_all()?;
         candidate
             .persist_noclobber(&target)
             .map_err(|e| e.error)
             .context("cannot publish metadata backup without overwriting the destination")?;
-        sync_dir(&parent)?;
+        sync_dir(parent)?;
         Ok(
             json!({"path":target,"bytes":bytes,"verified":true,"scope":"metadata only; snapshot objects and live resources are not included"}),
         )
@@ -1498,6 +1526,19 @@ impl Engine {
             json!({"project":{"name":self.cfg.project.name,"id":self.get("project_id")?},"active":self.active()?,"git_commit":git(&self.root,"HEAD"),"branches":self.branches()?,"archived_branches":self.branches_by_archived(true)?,"snapshots":self.snapshots()?,"operations":self.read_journal()?,"storage":self.storage()?}),
         )
     }
+}
+
+// Compare path components, not string prefixes, conservatively across
+// case-sensitive and case-insensitive development filesystems.
+fn casefolded_path_prefix(path: &Path, base: &Path) -> bool {
+    let mut components = path.components();
+    base.components().all(|prefix| {
+        components.next().is_some_and(|current| {
+            current == prefix
+                || current.as_os_str().to_string_lossy().to_lowercase()
+                    == prefix.as_os_str().to_string_lossy().to_lowercase()
+        })
+    })
 }
 
 fn catalog_setting(db: &Connection, key: &str) -> Result<String> {

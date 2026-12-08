@@ -58,5 +58,6 @@ Use `branchstate branch rename experiment payment-test` to change the name witho
 - The dashboard is read-only and local to the machine. No mutation API, users, remote access or service provisioning. Any same-machine program can reach the loopback listener.
 - Optional [managed PostgreSQL, Redis, and Valkey](docs/native-services.md) run with matching local tools on authenticated loopback. Compose-based database runtimes, multi-container coordination and remote services are not supported.
 - Export and import verified SQLite/file snapshots using `branchstate export baseline --output baseline.bsnap --allow-plaintext` and `branchstate import baseline.bsnap --name received`. Use a matching config in the destination project. No encryption or signature is provided; treat backups as private.
+- Save catalog backups and portable snapshot exports outside both registered source paths and BranchState's managed directory. This keeps them out of later snapshots, but doesn't make a private export safe to share.
 
 [Development status](docs/development-status.md) · [Benchmarks](docs/benchmarks/) · [Security model](docs/security-model.md) · [Market research](docs/market-research.md) · [Roadmap](ROADMAP.md)

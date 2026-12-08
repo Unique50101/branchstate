@@ -1167,3 +1167,85 @@ fn refuses_unrelated_catalogs_journal_sidecars_and_non_catalog_databases() {
     drop(fake);
     fail(p, &review("different.sqlite3"), "expected catalog tables");
 }
+
+#[test]
+fn export_destinations_never_create_files_in_managed_or_source_storage() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    for (target, expected) in [
+        (
+            "uploads/empty/output",
+            "outside configured source resources",
+        ),
+        ("uploads/output", "outside configured source resources"),
+        (
+            ".branchstate/work/output",
+            "outside the managed state directory",
+        ),
+    ] {
+        fail(
+            p,
+            &["project", "backup-metadata", "--output", target],
+            expected,
+        );
+        fail(
+            p,
+            &["export", "base", "--output", target, "--allow-plaintext"],
+            expected,
+        );
+        assert!(!p.join(target).exists());
+    }
+    fs::remove_file(p.join("demo.db")).unwrap();
+    fail(
+        p,
+        &["project", "backup-metadata", "--output", "demo.db"],
+        "outside configured source resources",
+    );
+    assert!(!p.join("demo.db").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(p.join("uploads"), p.join("alias")).unwrap();
+        fail(
+            p,
+            &[
+                "export",
+                "base",
+                "--output",
+                "alias/output",
+                "--allow-plaintext",
+            ],
+            "outside configured source resources",
+        );
+        assert!(!p.join("uploads/output").exists());
+    }
+    fs::create_dir(p.join("uploads-other")).unwrap();
+    go(
+        p,
+        &[
+            "project",
+            "backup-metadata",
+            "--output",
+            "uploads-other/catalog.sqlite3",
+        ],
+    );
+    go(
+        p,
+        &[
+            "export",
+            "base",
+            "--output",
+            "uploads-other/public-name.bsnap",
+            "--allow-plaintext",
+        ],
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("uploads/report.txt")).unwrap(),
+        "original"
+    );
+    assert!(p.join("uploads-other/catalog.sqlite3").is_file());
+}
