@@ -484,6 +484,104 @@ fn recovery_previews_partial_branch_staging_without_opening_or_removing_it() {
     go(p, &["recover", "abort", id, "--yes"]);
     assert_eq!(fs::read(partial).unwrap(), b"do not remove");
 }
+
+#[test]
+fn recovery_inventory_distinguishes_owned_missing_and_retained_directories() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["branch", "create", "present", "--snapshot", "base"]);
+    let missing = go(p, &["branch", "create", "older", "--snapshot", "base"]);
+    go(p, &["branch", "archive", "older", "--yes"]);
+    let work = p.join(".branchstate/work");
+    fs::remove_dir_all(work.join(missing["branch"]["generation"].as_str().unwrap())).unwrap();
+    let interrupted = "1".repeat(32);
+    let failed = "2".repeat(32);
+    let unclassified = "3".repeat(32);
+    for id in [&interrupted, &failed, &unclassified] {
+        fs::create_dir(work.join(id)).unwrap();
+        fs::write(
+            work.join(id).join("secret-child.txt"),
+            "do not inspect or remove",
+        )
+        .unwrap();
+    }
+    fs::write(work.join("private-unknown-name"), "not working storage").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(p.join("uploads"), work.join("4".repeat(32))).unwrap();
+    let db = Connection::open(p.join(".branchstate/meta.sqlite3")).unwrap();
+    for (id, status) in [(&interrupted, "running"), (&failed, "aborted")] {
+        db.execute("insert into operations(id,kind,target,status,started) values(?1,'restore','synthetic',?2,1)", rusqlite::params![id,status]).unwrap();
+    }
+    let out = go(p, &["recover", "inventory"]);
+    assert_eq!(out["changes_made"], false);
+    assert_eq!(out["owned_directories_present"], 1);
+    assert_eq!(out["working_directory_problems"][0]["reason"], "missing");
+    assert_eq!(
+        out["working_directory_problems"][0]["owners"][0],
+        serde_json::json!({"kind":"branch","name":"older","archived":true})
+    );
+    assert_eq!(
+        out["unreferenced_directories"],
+        serde_json::json!([
+            {"generation":interrupted,"classification":"interrupted-staging"},
+            {"generation":failed,"classification":"retained-staging"},
+            {"generation":unclassified,"classification":"unclassified"}
+        ])
+    );
+    assert_eq!(out["unexpected_entries"], if cfg!(unix) { 2 } else { 1 });
+    assert!(!out.to_string().contains("secret-child.txt"));
+    assert!(!out.to_string().contains("private-unknown-name"));
+    let journal = go(p, &["recover", "list"]);
+    let interrupted_entry = journal
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == interrupted)
+        .unwrap();
+    assert_eq!(interrupted_entry["status"], "running");
+    go(p, &["recover", "abort", &interrupted, "--yes"]);
+    let after = go(p, &["recover", "inventory"]);
+    assert_eq!(
+        after["unreferenced_directories"][0]["classification"],
+        "retained-staging"
+    );
+    assert!(work.join(interrupted).join("secret-child.txt").is_file());
+}
+
+#[test]
+fn recovery_inventory_flags_duplicate_native_service_storage_without_running_it() {
+    let d = fixture();
+    let p = d.path();
+    fs::write(p.join("branchstate.yml"), format!("{CONF}  pg:\n    adapter: postgresql\n    path: services/pg\n  cache:\n    adapter: redis\n    path: services/cache\n")).unwrap();
+    go(p, &["init"]);
+    let generation = "5".repeat(32);
+    fs::create_dir(p.join(".branchstate/work").join(&generation)).unwrap();
+    let db = Connection::open(p.join(".branchstate/meta.sqlite3")).unwrap();
+    db.execute(
+        "insert into settings values ('service:pg', ?1), ('service:cache', ?1)",
+        [&generation],
+    )
+    .unwrap();
+    let out = go(p, &["recover", "inventory"]);
+    assert_eq!(out["owned_directories_present"], 0);
+    assert_eq!(
+        out["working_directory_problems"][0]["reason"],
+        "shared-generation"
+    );
+    assert_eq!(
+        out["working_directory_problems"][0]["owners"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(out["unreferenced_directories"], serde_json::json!([]));
+}
 #[test]
 fn loopback_api_uses_real_project_and_refuses_other_origins() {
     let d = fixture();

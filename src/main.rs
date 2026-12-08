@@ -5,6 +5,7 @@ mod config;
 mod engine;
 mod migration;
 mod portable;
+mod recovery;
 mod services;
 mod sqlite_diff;
 use anyhow::{Context, Result, ensure};
@@ -272,6 +273,8 @@ enum StorageCmd {
 #[derive(Subcommand)]
 enum RecoverCmd {
     List,
+    /// Check for missing working directories and retained staging without deleting anything.
+    Inventory,
     /// Show what aborting an interrupted operation preserves, without changing state.
     Preview {
         id: String,
@@ -436,6 +439,7 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                     base, left, right, ..
                 } => e.merge_preview(base, left, right)?,
                 Command::Recover(RecoverCmd::List) => e.journal()?,
+                Command::Recover(RecoverCmd::Inventory) => e.recovery_inventory()?,
                 Command::Recover(RecoverCmd::Preview { id }) => e.recover_preview(id)?,
                 Command::Recover(RecoverCmd::Abort { id, .. }) => e.recover(id)?,
                 _ => unreachable!(),

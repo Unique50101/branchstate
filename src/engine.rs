@@ -64,7 +64,7 @@ pub struct Engine {
 fn uuid() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
-fn valid_uuid(s: &str) -> bool {
+pub(crate) fn valid_uuid(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -454,6 +454,9 @@ impl Engine {
     }
     pub fn journal(&self) -> Result<Value> {
         Ok(json!(self.read_journal()?))
+    }
+    pub fn recovery_inventory(&self) -> Result<Value> {
+        crate::recovery::inventory(&self.db, &self.cfg, &self.data.join("work"))
     }
     pub fn recover_preview(&self, op: &str) -> Result<Value> {
         ensure!(valid_uuid(op), "invalid operation identifier");
