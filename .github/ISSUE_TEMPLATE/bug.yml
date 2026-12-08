@@ -1,0 +1,16 @@
+name: Bug report
+description: Report a problem using synthetic or sanitized development data
+body:
+  - type: input
+    id: version
+    attributes:
+      label: BranchState version and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal steps and expected result
+      description: Do not include secrets, backup files, or private data.
+    validations:
+      required: true

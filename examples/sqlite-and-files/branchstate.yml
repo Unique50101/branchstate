@@ -1,0 +1,11 @@
+version: 1
+project:
+  name: example-shop
+  environment: development
+resources:
+  inventory:
+    adapter: sqlite
+    path: inventory.sqlite3
+  uploads:
+    adapter: local-files
+    path: uploads

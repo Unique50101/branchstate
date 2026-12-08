@@ -1,0 +1,11 @@
+/target/
+.branchstate/
+.env
+.env.*
+node_modules/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+__pycache__/
+*.pyc
+*.pyo

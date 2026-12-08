@@ -1,0 +1,51 @@
+# BranchState
+
+**Branch everything. Experiment without fear.** A local-first application-state branching preview from Unique Open Sources. BranchState captures SQLite databases and local files, then restores them into separate writable environments without overwriting the source.
+
+**Status: v0.1.0-alpha.1 (development preview).** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The downloadable build was tested on Linux x86-64 (glibc 2.39 or newer); the Windows and macOS workflow is prepared, not verified.
+
+## Quick start
+
+Use an extracted Linux preview binary, or build it from the source directory with Rust, a C toolchain and Node 24:
+
+```sh
+npm --prefix packages/dashboard run build
+cargo build --release --locked
+```
+
+Run the example with Python 3 and Bash:
+
+```sh
+BS="$PWD/target/release/branchstate"
+mkdir -p "${TMPDIR:-/tmp}/branchstate-demos"
+DEMO="$(mktemp -d "${TMPDIR:-/tmp}/branchstate-demos/demo.XXXXXX")"
+python3 examples/sqlite-and-files/seed.py "$DEMO/shop"
+"$BS" --project-dir "$DEMO/shop" init
+"$BS" --project-dir "$DEMO/shop" snapshot create --name baseline --allow-nonatomic
+"$BS" --project-dir "$DEMO/shop" snapshot verify baseline
+"$BS" --project-dir "$DEMO/shop" branch create experiment --snapshot baseline
+"$BS" --project-dir "$DEMO/shop" branch inspect experiment
+"$BS" --project-dir "$DEMO/shop" dashboard
+```
+
+Open the displayed loopback URL on the machine running the process. Stop it with Ctrl+C. Use the paths printed by **branch inspect** to point your app at the isolated resources. `checkout` only changes BranchState's active context; it does not switch Git, rewrite environment variables, or redirect an existing app.
+
+From your own project, add a [configuration](examples/sqlite-and-files/branchstate.yml), run `branchstate discover --dry-run` for hints, and check it with `branchstate config validate`. Only trusted development data should be registered.
+
+## Safe iteration
+
+- Capture a changed branch with `branchstate snapshot create --branch experiment --name changed --allow-nonatomic` and compare with `branchstate diff baseline changed`.
+- Restore into a new branch with `branchstate restore baseline --new-branch restored`. The preview never restores over an existing branch.
+- Compare three snapshots without applying changes using `branchstate merge base left right --dry-run`. SQLite compares whole artifacts, not schema or rows.
+- Use `branchstate recover list` after a process interruption, then `branchstate recover abort <operation-id> --yes` for the interrupted operation. Retry after review. Recovery preserves staging rather than deleting it.
+- Check reclaimable immutable objects with `branchstate storage gc --dry-run`. `storage gc --yes` discards only objects not referenced by any verified manifest. `snapshot delete <name> --yes` refuses snapshots referenced by branches.
+
+## The limits that matter
+
+- SQLite snapshots use the native backup API and include committed WAL changes. Files are captured sequentially: stop writers before capture for a meaningful application checkpoint. No cross-resource transaction guarantee.
+- SHA-256 objects are deduplicated and compressed, and checked during restore. This is not native database copy-on-write. Working branch files are separate copies, not a process security boundary.
+- The dashboard is read-only and local to the machine. No mutation API, users, remote access or service provisioning. Any same-machine program can reach the loopback listener.
+- This preview doesn't provision PostgreSQL, Redis or Docker Compose environments. The independent PostgreSQL/Redis services lab was verified on Linux loopback; it is not engine integration.
+- Snapshots are not encrypted. Filename exclusions are not a DLP guarantee. No package registry publication or production release has been verified.
+
+[Development status](docs/development-status.md) · [Security model](docs/security-model.md) · [Market research](docs/market-research.md) · [Roadmap](ROADMAP.md)

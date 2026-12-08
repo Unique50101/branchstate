@@ -1,0 +1,348 @@
+use rusqlite::Connection;
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+const CONF: &str = "version: 1\nproject:\n  name: demo\n  environment: development\nresources:\n  uploads:\n    adapter: local-files\n    path: uploads\n  database:\n    adapter: sqlite\n    path: demo.db\n";
+fn app(p: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_branchstate"));
+    c.current_dir(p).arg("--json");
+    c
+}
+fn go(p: &Path, cmd: &[&str]) -> Value {
+    let a = app(p).args(cmd).output().unwrap();
+    assert!(
+        a.status.success(),
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    serde_json::from_slice(&a.stdout).unwrap()
+}
+fn fail(p: &Path, cmd: &[&str], msg: &str) {
+    let a = app(p).args(cmd).output().unwrap();
+    assert!(!a.status.success(), "{cmd:?} unexpectedly passed");
+    assert!(
+        String::from_utf8_lossy(&a.stderr).contains(msg),
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+}
+fn fixture() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("branchstate.yml"), CONF).unwrap();
+    fs::create_dir_all(d.path().join("uploads/empty")).unwrap();
+    fs::write(d.path().join("uploads/report.txt"), b"original").unwrap();
+    let db = Connection::open(d.path().join("demo.db")).unwrap();
+    db.execute_batch("pragma journal_mode=WAL; create table messages(body text not null); insert into messages values('base');").unwrap();
+    d
+}
+fn resource(p: &Path, b: &str, key: &str) -> PathBuf {
+    PathBuf::from(
+        go(p, &["branch", "inspect", b])["resources"][key]
+            .as_str()
+            .unwrap(),
+    )
+}
+fn rows(p: &Path) -> Vec<String> {
+    Connection::open(p)
+        .unwrap()
+        .prepare("select body from messages order by rowid")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+#[test]
+fn branch_isolation_verified_restore_and_diff() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["config", "validate"]);
+    go(p, &["init"]);
+    fail(p, &["snapshot", "create", "--name", "base"], "not atomic");
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    let first = go(p, &["storage", "status"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "same", "--allow-nonatomic"],
+    );
+    let same = go(p, &["storage", "status"]);
+    assert_eq!(first["objects"], same["objects"]);
+    assert_eq!(first["stored_bytes"], same["stored_bytes"]);
+    go(p, &["snapshot", "verify", "base"]);
+    go(p, &["branch", "create", "one", "--snapshot", "base"]);
+    go(p, &["branch", "create", "two", "--snapshot", "base"]);
+    let first_files = resource(p, "one", "uploads");
+    let second_files = resource(p, "two", "uploads");
+    assert_ne!(first_files, second_files);
+    assert!(first_files.join("empty").is_dir());
+    fs::write(first_files.join("report.txt"), "first edit").unwrap();
+    fs::write(second_files.join("second.txt"), "second edit").unwrap();
+    for (branch, body) in [("one", "first"), ("two", "second")] {
+        Connection::open(resource(p, branch, "database"))
+            .unwrap()
+            .execute("insert into messages values(?1)", [body])
+            .unwrap();
+    }
+    assert_eq!(rows(&resource(p, "one", "database")), ["base", "first"]);
+    assert_eq!(rows(&resource(p, "two", "database")), ["base", "second"]);
+    assert_eq!(rows(&p.join("demo.db")), ["base"]);
+    assert_eq!(
+        fs::read_to_string(p.join("uploads/report.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(second_files.join("report.txt")).unwrap(),
+        "original"
+    );
+    go(p, &["checkout", "one", "--dry-run"]);
+    assert_eq!(go(p, &["status"])["active"], "main");
+    go(p, &["checkout", "one"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "after", "--allow-nonatomic"],
+    );
+    let diff = go(p, &["diff", "base", "after"]);
+    assert_eq!(diff["changes"].as_array().unwrap().len(), 2);
+    go(p, &["restore", "base", "--new-branch", "recovered"]);
+    assert_eq!(rows(&resource(p, "recovered", "database")), ["base"]);
+    assert_eq!(
+        fs::read_to_string(resource(p, "recovered", "uploads").join("report.txt")).unwrap(),
+        "original"
+    );
+    fail(p, &["restore", "base", "--new-branch", "main"], "protected");
+}
+#[test]
+fn corrupt_artifact_blocks_verify_restore_and_gc() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    let obj = fs::read_dir(p.join(".branchstate/objects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(obj, b"corrupt").unwrap();
+    fail(p, &["snapshot", "verify", "base"], "branchstate:");
+    fail(
+        p,
+        &["restore", "base", "--new-branch", "broken"],
+        "branchstate:",
+    );
+    fail(p, &["storage", "gc", "--dry-run"], "branchstate:");
+    assert_eq!(go(p, &["branch", "list"]).as_array().unwrap().len(), 1);
+    assert_eq!(rows(&p.join("demo.db")), ["base"]);
+}
+#[test]
+fn rejects_unsafe_configuration_without_echoing_credential() {
+    let d = fixture();
+    let p = d.path();
+    for (conf, msg) in [
+        (CONF.replace("development", "production"), "development"),
+        (
+            CONF.replace("path: uploads", "path: ../uploads"),
+            "traversal",
+        ),
+        (CONF.replace("path: uploads", "path: .env"), "protected"),
+        (
+            CONF.replace("path: uploads", "path: uploads\n    depends_on: [database]")
+                .replace("path: demo.db", "path: demo.db\n    depends_on: [uploads]"),
+            "cycle",
+        ),
+    ] {
+        fs::write(p.join("branchstate.yml"), conf).unwrap();
+        fail(p, &["config", "validate"], msg);
+    }
+    fs::write(
+        p.join("branchstate.yml"),
+        format!("{CONF}    connection: sample-credential-do-not-echo\n"),
+    )
+    .unwrap();
+    let a = app(p).args(["config", "validate"]).output().unwrap();
+    assert!(!a.status.success());
+    assert!(!String::from_utf8_lossy(&a.stderr).contains("sample-credential"));
+}
+#[cfg(unix)]
+#[test]
+fn refuses_links_in_configured_file_tree() {
+    let d = fixture();
+    let p = d.path();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), p.join("uploads/link")).unwrap();
+    go(p, &["init"]);
+    fail(
+        p,
+        &["snapshot", "create", "--name", "bad", "--allow-nonatomic"],
+        "symlink",
+    );
+    assert!(go(p, &["snapshot", "list"]).as_array().unwrap().is_empty());
+}
+#[test]
+fn interrupted_capture_never_publishes_and_can_be_aborted() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    fs::File::create(p.join("uploads/large.bin"))
+        .unwrap()
+        .set_len(192 * 1024 * 1024)
+        .unwrap();
+    let mut c = app(p)
+        .args([
+            "snapshot",
+            "create",
+            "--name",
+            "interrupted",
+            "--allow-nonatomic",
+        ])
+        .spawn()
+        .unwrap();
+    let db = Connection::open(p.join(".branchstate/meta.sqlite3")).unwrap();
+    let start = Instant::now();
+    let op = loop {
+        if let Ok(value) = db.query_row(
+            "select id from operations where target='interrupted' and status='running'",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            break value;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(1));
+    };
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert!(go(p, &["snapshot", "list"]).as_array().unwrap().is_empty());
+    fail(
+        p,
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "blocked",
+            "--allow-nonatomic",
+        ],
+        "interrupted operation",
+    );
+    go(p, &["recover", "abort", &op, "--yes"]);
+    fs::remove_file(p.join("uploads/large.bin")).unwrap();
+    go(
+        p,
+        &["snapshot", "create", "--name", "retry", "--allow-nonatomic"],
+    );
+    go(p, &["snapshot", "verify", "retry"]);
+}
+#[test]
+fn loopback_api_uses_real_project_and_refuses_other_origins() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    let mut child = app(p)
+        .args(["dashboard"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut rd = BufReader::new(child.stdout.take().unwrap());
+    let _g = Guard(child);
+    let mut a = String::new();
+    rd.read_line(&mut a).unwrap();
+    let addr: SocketAddr = a
+        .trim()
+        .strip_prefix("http://")
+        .expect("build dashboard assets before running full test suite")
+        .parse()
+        .unwrap();
+    let req = |method: &str, path: &str, host: &str, extra: &str| {
+        let mut tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            tcp,
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{extra}\r\n"
+        )
+        .unwrap();
+        let mut s = String::new();
+        tcp.read_to_string(&mut s).unwrap();
+        s
+    };
+    let expected = addr.to_string();
+    let read = req("GET", "/api/v1/status", &expected, "");
+    assert!(read.starts_with("HTTP/1.1 200"));
+    assert!(read.contains("\"name\":\"demo\""));
+    assert!(req("GET", "/", &expected, "").contains("Content-Security-Policy"));
+    assert!(req("GET", "/app.js", &expected, "").starts_with("HTTP/1.1 200"));
+    assert!(req("GET", "/api/v1/status", "other.invalid", "").starts_with("HTTP/1.1 403"));
+    assert!(
+        req(
+            "GET",
+            "/api/v1/status",
+            &expected,
+            "Origin: https://other.invalid\r\n"
+        )
+        .starts_with("HTTP/1.1 403")
+    );
+    assert!(req("POST", "/api/v1/status", &expected, "").starts_with("HTTP/1.1 405"));
+}
+
+#[test]
+fn three_way_preview_and_gc_preserve_all_referenced_objects() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    for (branch, body) in [("left", "edit left"), ("right", "edit right")] {
+        go(p, &["branch", "create", branch, "--snapshot", "base"]);
+        fs::write(resource(p, branch, "uploads").join("report.txt"), body).unwrap();
+        go(
+            p,
+            &[
+                "snapshot",
+                "create",
+                "--name",
+                branch,
+                "--branch",
+                branch,
+                "--allow-nonatomic",
+            ],
+        );
+    }
+    let m = go(p, &["merge", "base", "left", "right", "--dry-run"]);
+    assert_eq!(m["conflicts"], 1);
+    fail(p, &["snapshot", "delete", "base", "--yes"], "referenced");
+    go(p, &["snapshot", "delete", "left", "--yes"]);
+    assert_eq!(
+        go(p, &["storage", "gc", "--dry-run"])["unreferenced_objects"],
+        1
+    );
+    assert_eq!(go(p, &["storage", "gc", "--yes"])["removed_objects"], 1);
+    go(p, &["snapshot", "verify", "base"]);
+    go(p, &["snapshot", "verify", "right"]);
+    assert_eq!(
+        fs::read_to_string(resource(p, "left", "uploads").join("report.txt")).unwrap(),
+        "edit left"
+    );
+}
