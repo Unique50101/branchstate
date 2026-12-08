@@ -49,8 +49,32 @@ fn require_regular_database(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Keep the final name unresolved so SQLite can still reject a symlink at
+// that boundary. On Unix, trusted project/temp parents can have an OS-level
+// alias (for example macOS /var -> /private/var). SQLite NOFOLLOW rejects the
+// alias unless the parent spelling is normalized first.
+fn normalize_parent(path: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let name = path
+            .file_name()
+            .context("SQLite database path must name a file")?;
+        Ok(parent
+            .canonicalize()
+            .context("cannot resolve SQLite parent directory")?
+            .join(name))
+    }
+    #[cfg(not(unix))]
+    Ok(path.to_path_buf())
+}
+
 fn open_source(path: &Path) -> Result<Connection> {
-    require_regular_database(path)?;
+    let path = normalize_parent(path)?;
+    require_regular_database(&path)?;
     // Do not enable URI handling, immutable reads, shared cache, or READ_WRITE.
     let connection = Connection::open_with_flags(
         path,
@@ -85,6 +109,8 @@ pub fn verify_sqlite(path: &Path) -> Result<()> {
 /// reading a live source. It does not checkpoint or write to the source database.
 pub fn capture_sqlite(source: &Path, destination: &Path) -> Result<()> {
     let source = open_source(source)?;
+    let destination = normalize_parent(destination)?;
+    let destination = destination.as_path();
     for sidecar in sidecars(destination) {
         match fs::symlink_metadata(sidecar) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -277,6 +303,28 @@ mod tests {
         std::os::unix::fs::symlink(&source, scratch.0.join("source.sqlite-wal"))?;
         assert!(capture_sqlite(&source, &target).is_err());
         assert!(!target.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_parent_aliases_work_without_allowing_database_symlinks() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let real = parent.path().join("real");
+        let alias = parent.path().join("alias");
+        fs::create_dir(&real)?;
+        std::os::unix::fs::symlink(&real, &alias)?;
+        let primary = real.join("primary.sqlite");
+        let live = Connection::open(&primary)?;
+        live.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE records(id INTEGER PRIMARY KEY); INSERT INTO records VALUES(42);")?;
+        let copy = alias.join("backup.sqlite");
+        capture_sqlite(&alias.join("primary.sqlite"), &copy)?;
+        verify_sqlite(&copy)?;
+        let stored = Connection::open(real.join("backup.sqlite"))?;
+        let number: i64 = stored.query_row("SELECT id FROM records", [], |r| r.get(0))?;
+        assert_eq!(number, 42);
+        std::os::unix::fs::symlink(&primary, real.join("not-a-regular-source.sqlite"))?;
+        assert!(verify_sqlite(&alias.join("not-a-regular-source.sqlite")).is_err());
         Ok(())
     }
 }
