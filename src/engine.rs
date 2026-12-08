@@ -191,7 +191,7 @@ impl Engine {
         let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"target":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,i64>(4)?,"finished":r.get::<_,Option<i64>>(5)?})))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
-    pub fn branch(&self, name: &str) -> Result<Branch> {
+    fn branch_record(&self, name: &str) -> Result<Branch> {
         config::id(name)?;
         self.db
             .query_row(
@@ -202,14 +202,83 @@ impl Engine {
             .optional()?
             .context("branch not found")
     }
+
+    fn is_archived(&self, branch: &Branch) -> Result<bool> {
+        let n: i64 = self.db.query_row(
+            "select count(*) from settings where key=?1 and val='true'",
+            [format!("archived:{}", branch.id)],
+            |r| r.get(0),
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn branch(&self, name: &str) -> Result<Branch> {
+        let branch = self.branch_record(name)?;
+        ensure!(
+            !self.is_archived(&branch)?,
+            "branch is archived; unarchive it first"
+        );
+        Ok(branch)
+    }
+
     pub fn branches(&self) -> Result<Vec<Branch>> {
+        self.branches_by_archived(false)
+    }
+
+    pub fn branches_by_archived(&self, archived: bool) -> Result<Vec<Branch>> {
         let mut stmt = self.db.prepare(
-            "select name,id,parent,source_snapshot,generation from branches order by rowid",
+            "select name,id,parent,source_snapshot,generation from branches b
+             where exists (select 1 from settings where key='archived:' || b.id and val='true')=?1
+             order by rowid",
         )?;
         Ok(stmt
-            .query_map([], row_branch)?
+            .query_map([archived], row_branch)?
             .collect::<rusqlite::Result<_>>()?)
     }
+
+    pub fn archive_branch(&mut self, name: &str, archive: bool) -> Result<Value> {
+        let branch = self.branch_record(name)?;
+        if archive {
+            ensure!(
+                !self.is_protected(&branch)?,
+                "protected branch cannot be archived"
+            );
+            ensure!(
+                self.active()? != name,
+                "active branch cannot be archived; check out another branch first"
+            );
+        }
+        if self.is_archived(&branch)? == archive {
+            return Ok(json!({"name":name,"archived":archive,"changed":false}));
+        }
+        let op = self.begin(
+            if archive {
+                "branch-archive"
+            } else {
+                "branch-unarchive"
+            },
+            name,
+        )?;
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            let key = format!("archived:{}", branch.id);
+            if archive {
+                tx.execute("insert into settings(key,val) values (?1,'true')", [key])?;
+            } else {
+                tx.execute("delete from settings where key=?1", [key])?;
+            }
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(
+                json!({"name":name,"id":branch.id,"archived":archive,"changed":true,"data_retained":true}),
+            )
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+
     pub fn provision_service(&mut self, id: &str) -> Result<Value> {
         config::id(id)?;
         let r = self.cfg.resources.get(id).context("unknown resource")?;
@@ -729,8 +798,13 @@ impl Engine {
     ) -> Result<Value> {
         config::id(name)?;
         ensure!(name != "imported", "reserved branch name");
+        let exists: i64 =
+            self.db
+                .query_row("select count(*) from branches where name=?1", [name], |r| {
+                    r.get(0)
+                })?;
         ensure!(
-            name != "main" && self.branch(name).is_err(),
+            name != "main" && exists == 0,
             "branch already exists or is protected"
         );
         self.clean_journal()?;
@@ -1004,7 +1078,7 @@ impl Engine {
     }
     pub fn status(&self) -> Result<Value> {
         Ok(
-            json!({"project":{"name":self.cfg.project.name,"id":self.get("project_id")?},"active":self.active()?,"git_commit":git(&self.root,"HEAD"),"branches":self.branches()?,"snapshots":self.snapshots()?,"operations":self.read_journal()?,"storage":self.storage()?}),
+            json!({"project":{"name":self.cfg.project.name,"id":self.get("project_id")?},"active":self.active()?,"git_commit":git(&self.root,"HEAD"),"branches":self.branches()?,"archived_branches":self.branches_by_archived(true)?,"snapshots":self.snapshots()?,"operations":self.read_journal()?,"storage":self.storage()?}),
         )
     }
 }

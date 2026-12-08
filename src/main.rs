@@ -114,6 +114,18 @@ enum ConfigCmd {
 #[derive(Subcommand)]
 enum BranchCmd {
     List,
+    /// List archived branches without revealing data paths.
+    Archived,
+    /// Hide a branch and retain its working data. Doesn't stop existing sessions.
+    Archive {
+        name: String,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+    /// Make an archived branch available again without moving data.
+    Unarchive {
+        name: String,
+    },
     /// Rename a branch without moving or altering its working files.
     Rename {
         name: String,
@@ -258,6 +270,10 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
             match other {
                 Command::Status => e.status()?,
                 Command::Branch(BranchCmd::List) => json!(e.branches()?),
+                Command::Branch(BranchCmd::Archived) => json!(e.branches_by_archived(true)?),
+                Command::Branch(BranchCmd::Archive { name, .. }) => e.archive_branch(name, true)?,
+                Command::Branch(BranchCmd::Unarchive { name }) => e.archive_branch(name, false)?,
+
                 Command::Branch(BranchCmd::Rename { name, new_name }) => {
                     e.rename_branch(name, new_name)?
                 }

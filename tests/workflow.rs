@@ -531,3 +531,46 @@ fn renaming_preserves_branch_identity_state_and_parent_links() {
     );
     assert_eq!(rows(&resource(p, "experiment", "database")), ["base"]);
 }
+
+#[test]
+fn archive_hides_a_branch_without_discarding_state_or_snapshot_references() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["branch", "create", "experiment", "--snapshot", "base"]);
+    let path = resource(p, "experiment", "uploads").join("report.txt");
+    fs::write(&path, "unique changes").unwrap();
+    fail(p, &["branch", "archive", "main", "--yes"], "protected");
+    go(p, &["checkout", "experiment"]);
+    fail(
+        p,
+        &["branch", "archive", "experiment", "--yes"],
+        "active branch",
+    );
+    go(p, &["checkout", "main"]);
+    go(p, &["branch", "archive", "experiment", "--yes"]);
+    assert_eq!(go(p, &["branch", "list"]).as_array().unwrap().len(), 1);
+    assert_eq!(go(p, &["branch", "archived"])[0]["name"], "experiment");
+    assert_eq!(
+        go(p, &["status"])["archived_branches"][0]["name"],
+        "experiment"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unique changes");
+    fail(p, &["checkout", "experiment"], "archived");
+    fail(
+        p,
+        &["branch", "create", "experiment", "--snapshot", "base"],
+        "already exists",
+    );
+    fail(p, &["snapshot", "delete", "base", "--yes"], "referenced");
+    go(p, &["branch", "unarchive", "experiment"]);
+    assert_eq!(
+        resource(p, "experiment", "uploads").join("report.txt"),
+        path
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "unique changes");
+}
