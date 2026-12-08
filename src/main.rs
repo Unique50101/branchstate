@@ -114,6 +114,15 @@ enum ConfigCmd {
 #[derive(Subcommand)]
 enum BranchCmd {
     List,
+    /// Rename a branch without moving or altering its working files.
+    Rename {
+        name: String,
+        new_name: String,
+    },
+    /// Mark a branch as protected against renaming. Main is always protected.
+    Protect {
+        name: String,
+    },
     Inspect {
         name: String,
     },
@@ -249,6 +258,10 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
             match other {
                 Command::Status => e.status()?,
                 Command::Branch(BranchCmd::List) => json!(e.branches()?),
+                Command::Branch(BranchCmd::Rename { name, new_name }) => {
+                    e.rename_branch(name, new_name)?
+                }
+                Command::Branch(BranchCmd::Protect { name }) => e.protect_branch(name)?,
                 Command::Branch(BranchCmd::Inspect { name }) => e.inspect(name)?,
                 Command::Branch(BranchCmd::Create {
                     name,

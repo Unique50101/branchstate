@@ -465,3 +465,69 @@ fn sqlite_schema_and_keyed_data_diffs_do_not_return_data_values() {
         "primary key",
     );
 }
+
+#[test]
+fn renaming_preserves_branch_identity_state_and_parent_links() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["branch", "create", "working", "--snapshot", "base"]);
+    go(p, &["checkout", "working"]);
+    go(
+        p,
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "working-state",
+            "--allow-nonatomic",
+        ],
+    );
+    go(
+        p,
+        &["branch", "create", "child", "--snapshot", "working-state"],
+    );
+    let before = go(p, &["branch", "inspect", "working"]);
+    let renamed = go(p, &["branch", "rename", "working", "experiment"]);
+    assert_eq!(renamed["id"], before["branch"]["id"]);
+    assert_eq!(renamed["generation"], before["branch"]["generation"]);
+    assert_eq!(
+        go(p, &["branch", "inspect", "experiment"])["resources"],
+        before["resources"]
+    );
+    assert_eq!(
+        go(p, &["branch", "inspect", "child"])["branch"]["parent"],
+        "experiment"
+    );
+    assert_eq!(
+        go(p, &["snapshot", "inspect", "working-state"])["branch"],
+        "experiment"
+    );
+    assert_eq!(go(p, &["status"])["active"], "experiment");
+    fail(p, &["branch", "inspect", "working"], "branch not found");
+    fail(p, &["branch", "rename", "main", "old-main"], "protected");
+    fail(
+        p,
+        &["branch", "rename", "experiment", "child"],
+        "already exists",
+    );
+    assert_eq!(go(p, &["branch", "protect", "experiment"])["changed"], true);
+    assert_eq!(
+        go(p, &["branch", "protect", "experiment"])["changed"],
+        false
+    );
+    assert_eq!(
+        go(p, &["branch", "inspect", "experiment"])["protected"],
+        true
+    );
+    fail(
+        p,
+        &["branch", "rename", "experiment", "new-exp"],
+        "protected",
+    );
+    assert_eq!(rows(&resource(p, "experiment", "database")), ["base"]);
+}

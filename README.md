@@ -34,6 +34,8 @@ From your own project, add a [configuration](examples/sqlite-and-files/branchsta
 
 ## Safe iteration
 
+Use `branchstate branch rename experiment payment-test` to change the name without moving files. It preserves the active branch, snapshot associations and child relationships. `branchstate branch protect payment-test` blocks renaming that name; `main` is always protected. This does not set filesystem permissions or prevent writes from your app.
+
 - Capture a changed branch with `branchstate snapshot create --branch experiment --name changed --allow-nonatomic` and compare with `branchstate diff baseline changed`.
 - Restore into a new branch with `branchstate restore baseline --new-branch restored`. The preview never restores over an existing branch.
 - Compare three snapshots without applying changes using `branchstate merge base left right --dry-run`. SQLite compares whole artifacts, not schema or rows.

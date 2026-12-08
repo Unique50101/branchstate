@@ -301,7 +301,7 @@ impl Engine {
             .map(|id| Ok((id.clone(), self.path_for(&branch, id)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         Ok(
-            json!({"branch":branch,"resources":resource_paths,"isolation":"separate paths; not a process sandbox"}),
+            json!({"branch":branch,"resources":resource_paths,"protected":self.is_protected(&branch)?,"isolation":"separate paths; not a process sandbox"}),
         )
     }
     fn clean_journal(&self) -> Result<()> {
@@ -637,6 +637,88 @@ impl Engine {
         sync_dir(&self.data.join("work"))?;
         Ok(())
     }
+    fn is_protected(&self, branch: &Branch) -> Result<bool> {
+        if branch.name == "main" {
+            return Ok(true);
+        }
+        let n: i64 = self.db.query_row(
+            "select count(*) from settings where key=?1 and val='true'",
+            [format!("protected:{}", branch.id)],
+            |r| r.get(0),
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn protect_branch(&mut self, name: &str) -> Result<Value> {
+        let branch = self.branch(name)?;
+        if self.is_protected(&branch)? {
+            return Ok(json!({"name":name,"id":branch.id,"protected":true,"changed":false}));
+        }
+        let op = self.begin("branch-protect", name)?;
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "insert into settings(key,val) values (?1,'true')",
+                [format!("protected:{}", branch.id)],
+            )?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(json!({"name":name,"id":branch.id,"protected":true,"changed":true}))
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+
+    pub fn rename_branch(&mut self, old: &str, new: &str) -> Result<Value> {
+        let branch = self.branch(old)?;
+        config::id(new)?;
+        ensure!(new != "imported", "reserved branch name");
+        ensure!(
+            !self.is_protected(&branch)?,
+            "protected branch cannot be renamed"
+        );
+        let exists: i64 =
+            self.db
+                .query_row("select count(*) from branches where name=?1", [new], |r| {
+                    r.get(0)
+                })?;
+        ensure!(exists == 0, "branch name already exists");
+        let op = self.begin("branch-rename", old)?;
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            ensure!(
+                tx.execute(
+                    "update branches set name=?1 where id=?2",
+                    params![new, branch.id]
+                )? == 1,
+                "branch not found"
+            );
+            tx.execute(
+                "update branches set parent=?1 where parent=?2",
+                params![new, old],
+            )?;
+            tx.execute(
+                "update snapshots set branch=?1 where branch=?2",
+                params![new, old],
+            )?;
+            tx.execute(
+                "update settings set val=?1 where key='active' and val=?2",
+                params![new, old],
+            )?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(
+                json!({"previous_name":old,"name":new,"id":branch.id,"generation":branch.generation}),
+            )
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+
     pub fn branch_create(
         &mut self,
         name: &str,
@@ -646,6 +728,7 @@ impl Engine {
         kind: &str,
     ) -> Result<Value> {
         config::id(name)?;
+        ensure!(name != "imported", "reserved branch name");
         ensure!(
             name != "main" && self.branch(name).is_err(),
             "branch already exists or is protected"
