@@ -1,0 +1,68 @@
+{
+  "name": "branchstate",
+  "displayName": "BranchState",
+  "description": "Inspect local application-state branches and snapshots with the BranchState CLI.",
+  "version": "0.1.0",
+  "preview": true,
+  "publisher": "uniqueoss",
+  "license": "MIT",
+  "repository": {"type": "git", "url": "https://github.com/Unique50101/branchstate", "directory": "packages/vscode-extension"},
+  "engines": {"vscode": "^1.85.0"},
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {"supported": false, "description": "BranchState runs an installed CLI against local workspace files."}
+  },
+  "scripts": {"test": "node --test", "package:vsix": "vsce package --no-dependencies --out branchstate-0.1.0-preview.vsix"},
+  "contributes": {
+    "viewsContainers": {"activitybar": [{"id": "branchstate", "title": "BranchState", "icon": "branchstate.svg"}]},
+    "views": {"branchstate": [{"id": "branchstate.state", "name": "Local State"}]},
+    "viewsWelcome": [{"view": "branchstate.state", "contents": "Open a local project folder with a branchstate.yml file."}],
+    "commands": [
+      {"command": "branchstate.refresh", "title": "Refresh", "category": "BranchState", "icon": "$(refresh)"},
+      {"command": "branchstate.status", "title": "Show Status", "category": "BranchState"},
+      {"command": "branchstate.init", "title": "Initialize Project Metadata", "category": "BranchState"},
+      {"command": "branchstate.createSnapshot", "title": "Create Snapshot", "category": "BranchState"},
+      {"command": "branchstate.diff", "title": "Compare Snapshots", "category": "BranchState"},
+      {"command": "branchstate.inspectBranch", "title": "Inspect Branch", "category": "BranchState"},
+      {"command": "branchstate.inspectSnapshot", "title": "Inspect Snapshot", "category": "BranchState"},
+      {"command": "branchstate.verify", "title": "Verify Snapshot", "category": "BranchState"},
+      {"command": "branchstate.checkout", "title": "Switch State Context", "category": "BranchState"},
+      {"command": "branchstate.restore", "title": "Restore Into New Branch", "category": "BranchState"}
+    ],
+    "menus": {
+      "view/title": [{"command": "branchstate.refresh", "when": "view == branchstate.state", "group": "navigation"}],
+      "view/item/context": [
+        {"command": "branchstate.status", "when": "view == branchstate.state && viewItem == project"},
+        {"command": "branchstate.init", "when": "view == branchstate.state && viewItem == project"},
+        {"command": "branchstate.createSnapshot", "when": "view == branchstate.state && viewItem == project"},
+        {"command": "branchstate.diff", "when": "view == branchstate.state && viewItem == project"},
+        {"command": "branchstate.inspectBranch", "when": "view == branchstate.state && viewItem == branch"},
+        {"command": "branchstate.checkout", "when": "view == branchstate.state && viewItem == branch"},
+        {"command": "branchstate.inspectSnapshot", "when": "view == branchstate.state && viewItem == snapshot"},
+        {"command": "branchstate.verify", "when": "view == branchstate.state && viewItem == snapshot"},
+        {"command": "branchstate.restore", "when": "view == branchstate.state && viewItem == snapshot"}
+      ],
+      "commandPalette": [
+        {"command": "branchstate.inspectBranch", "when": "false"},
+        {"command": "branchstate.checkout", "when": "false"},
+        {"command": "branchstate.inspectSnapshot", "when": "false"},
+        {"command": "branchstate.verify", "when": "false"},
+        {"command": "branchstate.restore", "when": "false"}
+      ]
+    },
+    "configuration": {
+      "title": "BranchState",
+      "properties": {
+        "branchstate.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Absolute path to the separately installed BranchState CLI outside the workspace. If blank, search absolute PATH entries. Workspace settings cannot override this."
+        }
+      }
+    }
+  }
+}
