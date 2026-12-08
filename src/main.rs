@@ -2,6 +2,7 @@ mod artifacts;
 mod cas;
 mod config;
 mod engine;
+mod portable;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use engine::Engine;
@@ -58,6 +59,20 @@ enum Command {
         snapshot: String,
         #[arg(long)]
         new_branch: String,
+    },
+    /// Export verified artifacts into a portable bundle. The bundle is NOT encrypted.
+    Export {
+        snapshot: String,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, required = true)]
+        allow_plaintext: bool,
+    },
+    /// Verify a portable bundle and register it without restoring or overwriting live state.
+    Import {
+        bundle: PathBuf,
+        #[arg(long)]
+        name: String,
     },
     /// Compare snapshot artifacts. SQLite comparison is byte-level, not row-level.
     Diff { before: String, after: String },
@@ -218,6 +233,11 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                     new_branch,
                 } => e.branch_create(new_branch, None, Some(snapshot), false, "restore")?,
                 Command::Diff { before, after } => e.diff(before, after)?,
+                Command::Export {
+                    snapshot, output, ..
+                } => e.export_snapshot(snapshot, &root.join(output))?,
+                Command::Import { bundle, name } => e.import_snapshot(name, &root.join(bundle))?,
+
                 Command::Storage(StorageCmd::Status) => e.storage()?,
                 Command::Storage(StorageCmd::Gc { yes, .. }) => e.gc(*yes)?,
                 Command::Merge {
