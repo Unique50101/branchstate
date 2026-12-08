@@ -615,6 +615,37 @@ impl Engine {
         }).collect::<Vec<_>>();
         Ok(json!({"from":a,"to":b,"changes":entries,"database_diff":"artifact-level only"}))
     }
+    pub fn sql_diff(
+        &self,
+        left: &str,
+        right: &str,
+        resource: &str,
+        table: Option<&str>,
+    ) -> Result<Value> {
+        config::id(resource)?;
+        let temp = tempfile::tempdir_in(&self.data)?;
+        for (name, filename) in [(left, "before.db"), (right, "after.db")] {
+            let (_, _, m) = self.load(name)?;
+            let entry = m
+                .entries
+                .iter()
+                .find(|e| e.resource == resource && e.adapter == Adapter::Sqlite)
+                .context("resource is not an SQLite snapshot")?;
+            let p = temp.path().join(filename);
+            let mut f = File::create(&p)?;
+            self.cas.read(
+                entry.hash.as_deref().context("SQLite artifact missing")?,
+                entry.size,
+                &mut f,
+            )?;
+            f.sync_all()?;
+        }
+        crate::sqlite_diff::compare(
+            &temp.path().join("before.db"),
+            &temp.path().join("after.db"),
+            table,
+        )
+    }
     pub fn merge_preview(&self, base: &str, left: &str, right: &str) -> Result<Value> {
         let index = |m: Manifest| {
             m.entries
