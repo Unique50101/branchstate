@@ -297,6 +297,12 @@ fn interrupted_capture_never_publishes_and_can_be_aborted() {
     c.kill().unwrap();
     c.wait().unwrap();
     assert!(go(p, &["snapshot", "list"]).as_array().unwrap().is_empty());
+    let preview = go(p, &["recover", "preview", &op]);
+    assert_eq!(preview["target"], "interrupted");
+    assert_eq!(preview["kind"], "snapshot");
+    assert_eq!(preview["status"], "interrupted");
+    assert_eq!(preview["changes_made"], false);
+    assert_eq!(preview["working_directory"], "none at this operation ID");
     fail(
         p,
         &[
@@ -309,12 +315,45 @@ fn interrupted_capture_never_publishes_and_can_be_aborted() {
         "interrupted operation",
     );
     go(p, &["recover", "abort", &op, "--yes"]);
+    fail(p, &["recover", "preview", &op], "no interrupted operation");
     fs::remove_file(p.join("uploads/large.bin")).unwrap();
     go(
         p,
         &["snapshot", "create", "--name", "retry", "--allow-nonatomic"],
     );
     go(p, &["snapshot", "verify", "retry"]);
+}
+
+#[test]
+fn recovery_previews_partial_branch_staging_without_opening_or_removing_it() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    let id = "0abc1234567890123456789012345678";
+    let stage = p.join(".branchstate/work").join(id);
+    fs::create_dir(&stage).unwrap();
+    let partial = stage.join("partial.txt");
+    fs::write(&partial, b"do not remove").unwrap();
+    let db = Connection::open(p.join(".branchstate/meta.sqlite3")).unwrap();
+    db.execute(
+        "insert into operations(id, kind, target, status, started) values(?1,'branch-create','experiment','running',1)",
+        [id],
+    ).unwrap();
+    let preview = go(p, &["recover", "preview", id]);
+    assert_eq!(
+        preview["working_directory"],
+        "directory present; retained without inspecting contents"
+    );
+    assert_eq!(preview["kind"], "branch-create");
+    assert_eq!(go(p, &["recover", "list"])[0]["status"], "running");
+    assert_eq!(go(p, &["branch", "list"]).as_array().unwrap().len(), 1);
+    fail(
+        p,
+        &["recover", "preview", "../outside"],
+        "invalid operation identifier",
+    );
+    go(p, &["recover", "abort", id, "--yes"]);
+    assert_eq!(fs::read(partial).unwrap(), b"do not remove");
 }
 #[test]
 fn loopback_api_uses_real_project_and_refuses_other_origins() {

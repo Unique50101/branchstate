@@ -235,6 +235,10 @@ enum StorageCmd {
 #[derive(Subcommand)]
 enum RecoverCmd {
     List,
+    /// Show what aborting an interrupted operation preserves, without changing state.
+    Preview {
+        id: String,
+    },
     Abort {
         id: String,
         #[arg(long, required = true)]
@@ -378,6 +382,7 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                     base, left, right, ..
                 } => e.merge_preview(base, left, right)?,
                 Command::Recover(RecoverCmd::List) => e.journal()?,
+                Command::Recover(RecoverCmd::Preview { id }) => e.recover_preview(id)?,
                 Command::Recover(RecoverCmd::Abort { id, .. }) => e.recover(id)?,
                 _ => unreachable!(),
             }

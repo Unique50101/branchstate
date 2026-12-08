@@ -432,6 +432,33 @@ impl Engine {
     pub fn journal(&self) -> Result<Value> {
         Ok(json!(self.read_journal()?))
     }
+    pub fn recover_preview(&self, op: &str) -> Result<Value> {
+        ensure!(valid_uuid(op), "invalid operation identifier");
+        let (kind, target) = self
+            .db
+            .query_row(
+                "select kind,target from operations where id=?1 and status='running'",
+                [op],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .context("no interrupted operation with that ID")?;
+        let work = self.data.join("work").join(op);
+        let working_directory = match fs::symlink_metadata(&work) {
+            Ok(_) => {
+                if config::metadata(&work).is_ok_and(|m| m.is_dir()) {
+                    "directory present; retained without inspecting contents"
+                } else {
+                    "unexpected entry present; retained without following it"
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => "none at this operation ID",
+            Err(e) => return Err(e).context("cannot inspect operation working directory"),
+        };
+        Ok(
+            json!({"id":op,"kind":kind,"target":target,"status":"interrupted","working_directory":working_directory,"changes_made":false,"abort_effect":"record aborted status; preserve existing working files and snapshot objects"}),
+        )
+    }
     pub fn recover(&self, op: &str) -> Result<Value> {
         ensure!(valid_uuid(op), "invalid operation identifier");
         let n = self.db.execute(
