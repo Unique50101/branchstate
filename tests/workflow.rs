@@ -346,3 +346,63 @@ fn three_way_preview_and_gc_preserve_all_referenced_objects() {
         "edit left"
     );
 }
+
+#[test]
+fn portable_bundle_round_trip_and_truncated_import_is_not_published() {
+    let source = fixture();
+    let target = fixture();
+    let bundle = source.path().join("demo.bsnap");
+    let b = bundle.to_str().unwrap();
+    go(source.path(), &["init"]);
+    go(
+        source.path(),
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "baseline",
+            "--allow-nonatomic",
+        ],
+    );
+    go(
+        source.path(),
+        &["export", "baseline", "--output", b, "--allow-plaintext"],
+    );
+    fail(
+        source.path(),
+        &["export", "baseline", "--output", b, "--allow-plaintext"],
+        "never overwritten",
+    );
+    go(target.path(), &["init"]);
+    go(target.path(), &["import", b, "--name", "portable"]);
+    go(
+        target.path(),
+        &["restore", "portable", "--new-branch", "recovered"],
+    );
+    assert_eq!(
+        rows(&resource(target.path(), "recovered", "database")),
+        ["base"]
+    );
+    let bytes = fs::read(bundle).unwrap();
+    for (name, content, error) in [
+        ("truncated", bytes[..bytes.len() - 1].to_vec(), "truncated"),
+        (
+            "tampered",
+            {
+                let mut x = bytes.clone();
+                *x.last_mut().unwrap() ^= 1;
+                x
+            },
+            "hash mismatch",
+        ),
+    ] {
+        let f = target.path().join(name);
+        fs::write(&f, content).unwrap();
+        fail(
+            target.path(),
+            &["import", f.to_str().unwrap(), "--name", name],
+            error,
+        );
+        fail(target.path(), &["snapshot", "verify", name], "not found");
+    }
+}

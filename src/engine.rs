@@ -668,6 +668,44 @@ impl Engine {
         }
         result
     }
+    pub fn export_snapshot(&self, name: &str, out: &Path) -> Result<Value> {
+        let (id, _, m) = self.load(name)?;
+        self.verify_manifest(&m)?;
+        let n = crate::portable::export(&self.cas, &m, out)?;
+        Ok(json!({"id":id,"name":name,"path":out,"bytes":n,"plaintext":true}))
+    }
+
+    pub fn import_snapshot(&mut self, name: &str, input: &Path) -> Result<Value> {
+        config::id(name)?;
+        let exists: i64 = self.db.query_row(
+            "select count(*) from snapshots where name=?1",
+            [name],
+            |r| r.get(0),
+        )?;
+        ensure!(exists == 0, "snapshot name already exists");
+        let (f, m) = crate::portable::read_header(input)?;
+        validate(&m, &self.cfg)?;
+        let op = self.begin("snapshot-import", name)?;
+        let result = (|| {
+            crate::portable::ingest(f, &m, &self.cas, &self.data)?;
+            self.verify_manifest(&m)?;
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "insert into snapshots values (?1,?2,'imported',?3,?4)",
+                params![op, name, now(), serde_json::to_string(&m)?],
+            )?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(
+                json!({"id":op,"name":name,"verified":true,"consistency":m.consistency,"entries":m.entries.len()}),
+            )
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+
     pub fn snapshots(&self) -> Result<Vec<Value>> {
         let mut stmt = self
             .db
@@ -777,6 +815,21 @@ fn validate(m: &Manifest, cfg: &Config) -> Result<()> {
         m.version == 1 && m.entries.len() <= LIMIT,
         "unsupported or oversized manifest"
     );
+    ensure!(
+        matches!(
+            m.consistency.as_str(),
+            "per-resource; not atomic across resources"
+                | "single resource; filesystem needs quiesced writers"
+        ),
+        "unknown snapshot consistency class"
+    );
+    ensure!(
+        m.git_commit
+            .as_ref()
+            .is_none_or(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())),
+        "invalid snapshot Git identifier"
+    );
+
     let mut seen = BTreeMap::new();
     let mut roots = BTreeSet::new();
     let mut total = 0u64;
@@ -837,12 +890,49 @@ fn validate(m: &Manifest, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+fn trusted_git(root: &Path) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let filename = if cfg!(windows) { "git.exe" } else { "git" };
+    for dir in std::env::split_paths(&paths) {
+        if !dir.is_absolute() || dir.starts_with(root) {
+            continue;
+        }
+        let Ok(p) = dir.join(filename).canonicalize() else {
+            continue;
+        };
+        if p.starts_with(root) || !p.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if p.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        return Some(p);
+    }
+    None
+}
+
 fn git(root: &Path, rev: &str) -> Option<String> {
     if !root.join(".git").exists() {
         return None;
     }
-    let out = std::process::Command::new("git")
+    let mut cmd = std::process::Command::new(trusted_git(root)?);
+    // Inherited Git environment must not silently redirect metadata lookup.
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd
         .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["rev-parse", "--verify", rev])
         .output()
         .ok()?;
