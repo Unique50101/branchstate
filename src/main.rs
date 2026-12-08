@@ -125,6 +125,11 @@ enum ProjectCmd {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Verify a standalone catalog backup against the current project's objects; never restores it.
+    VerifyMetadataBackup {
+        #[arg(long)]
+        input: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum BranchCmd {
@@ -326,6 +331,9 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                 Command::Project(ProjectCmd::Verify) => e.project_verify()?,
                 Command::Project(ProjectCmd::BackupMetadata { output }) => {
                     e.backup_metadata(&root.join(output))?
+                }
+                Command::Project(ProjectCmd::VerifyMetadataBackup { input }) => {
+                    e.verify_metadata_backup(&root.join(input))?
                 }
                 Command::Branch(BranchCmd::List) => json!(e.branches()?),
                 Command::Branch(BranchCmd::Archived) => json!(e.branches_by_archived(true)?),

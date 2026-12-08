@@ -180,9 +180,7 @@ impl Engine {
         Ok(e)
     }
     fn get(&self, key: &str) -> Result<String> {
-        Ok(self
-            .db
-            .query_row("select val from settings where key=?1", [key], |r| r.get(0))?)
+        catalog_setting(&self.db, key)
     }
     pub fn active(&self) -> Result<String> {
         self.get("active")
@@ -193,33 +191,15 @@ impl Engine {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     fn branch_record(&self, name: &str) -> Result<Branch> {
-        config::id(name)?;
-        self.db
-            .query_row(
-                "select name,id,parent,source_snapshot,generation from branches where name=?1",
-                [name],
-                row_branch,
-            )
-            .optional()?
-            .context("branch not found")
+        catalog_branch(&self.db, name)
     }
 
     fn is_archived(&self, branch: &Branch) -> Result<bool> {
-        let n: i64 = self.db.query_row(
-            "select count(*) from settings where key=?1 and val='true'",
-            [format!("archived:{}", branch.id)],
-            |r| r.get(0),
-        )?;
-        Ok(n == 1)
+        catalog_is_archived(&self.db, branch)
     }
 
     pub fn branch(&self, name: &str) -> Result<Branch> {
-        let branch = self.branch_record(name)?;
-        ensure!(
-            !self.is_archived(&branch)?,
-            "branch is archived; unarchive it first"
-        );
-        Ok(branch)
+        live_catalog_branch(&self.db, name)
     }
 
     pub fn branches(&self) -> Result<Vec<Branch>> {
@@ -414,7 +394,7 @@ impl Engine {
         resources: &[String],
     ) -> Result<Value> {
         let (branch, compose_name) = self.compose_project(name)?;
-        self.verify_branch_catalog(&self.active()?)?;
+        Self::verify_branch_catalog(&self.db, &self.active()?)?;
         ensure!(
             !resources.is_empty() && resources.len() <= 64,
             "select between 1 and 64 local-files mounts"
@@ -704,9 +684,15 @@ impl Engine {
         result
     }
     fn load(&self, name: &str) -> Result<(String, String, Manifest)> {
+        self.load_catalog_snapshot(&self.db, name)
+    }
+    fn load_catalog_snapshot(
+        &self,
+        db: &Connection,
+        name: &str,
+    ) -> Result<(String, String, Manifest)> {
         config::id(name)?;
-        let (a, b, c) = self
-            .db
+        let (a, b, c) = db
             .query_row(
                 "select id,branch,manifest from snapshots where name=?1",
                 [name],
@@ -1264,14 +1250,13 @@ impl Engine {
         )
     }
 
-    fn verify_branch_catalog(&self, active: &str) -> Result<usize> {
+    fn verify_branch_catalog(db: &Connection, active: &str) -> Result<usize> {
         ensure!(
-            valid_uuid(&self.get("project_id")?),
+            valid_uuid(&catalog_setting(db, "project_id")?),
             "invalid project identifier"
         );
-        self.branch(active)
-            .context("active branch is not available")?;
-        let mut stmt = self.db.prepare(
+        live_catalog_branch(db, active).context("active branch is not available")?;
+        let mut stmt = db.prepare(
             "select b.name,b.id,b.parent,b.source_snapshot,b.generation,s.branch
              from branches b left join snapshots s on s.id=b.source_snapshot",
         )?;
@@ -1291,7 +1276,7 @@ impl Engine {
                     branch.generation == "source"
                         && branch.parent.is_none()
                         && branch.source_snapshot.is_none()
-                        && !self.is_archived(&branch)?,
+                        && !catalog_is_archived(db, &branch)?,
                     "invalid source branch record"
                 );
             } else {
@@ -1329,7 +1314,7 @@ impl Engine {
             }
             checked.extend(path);
         }
-        let bad_origins: i64 = self.db.query_row(
+        let bad_origins: i64 = db.query_row(
             "select count(*) from snapshots s where s.branch != 'imported'
              and not exists (select 1 from branches b where b.name=s.branch)",
             [],
@@ -1342,22 +1327,75 @@ impl Engine {
     /// Read-only integrity inspection. Unreferenced objects are not live
     /// snapshot history, and intentionally are not treated as corruption.
     pub fn project_verify(&self) -> Result<Value> {
-        let integrity: String = self
-            .db
+        self.verify_catalog(&self.db)
+    }
+
+    pub fn verify_metadata_backup(&self, input: &Path) -> Result<Value> {
+        let parent = input
+            .parent()
+            .context("metadata backup must name a file")?
+            .canonicalize()?;
+        ensure!(
+            !parent.starts_with(self.data.canonicalize()?),
+            "review a backup outside the managed state directory"
+        );
+        let connection = artifacts::open_standalone_catalog(input)?;
+        // Keep all of the backup's queries on one coherent read snapshot.
+        let candidate = connection.unchecked_transaction()?;
+        let version: i64 = candidate.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(version == 1, "unsupported metadata backup version");
+        let mut stmt = candidate.prepare(
+            "select name,type from sqlite_schema where substr(name,1,7) != 'sqlite_' order by name",
+        )?;
+        let schema = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .take(5)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ensure!(
+            schema
+                .iter()
+                .map(|(name, kind)| (name.as_str(), kind.as_str()))
+                .eq([
+                    ("branches", "table"),
+                    ("operations", "table"),
+                    ("settings", "table"),
+                    ("snapshots", "table")
+                ]),
+            "metadata backup does not have the expected catalog tables"
+        );
+        ensure!(
+            catalog_setting(&candidate, "project_id")? == self.get("project_id")?,
+            "metadata backup belongs to a different project"
+        );
+        ensure!(
+            catalog_setting(&candidate, "project_name")? == self.cfg.project.name
+                && catalog_setting(&candidate, "resources")?
+                    == serde_json::to_string(&self.cfg.resources)?,
+            "metadata backup resource configuration does not match"
+        );
+        let mut result = self
+            .verify_catalog(&candidate)
+            .context("metadata backup verification failed")?;
+        result["restored"] = json!(false);
+        result["scope"] = json!(
+            "backup catalog and referenced objects in this project; not a restore or a live resource check"
+        );
+        Ok(result)
+    }
+
+    fn verify_catalog(&self, db: &Connection) -> Result<Value> {
+        let integrity: String = db
             .query_row("PRAGMA main.quick_check(1)", [], |r| r.get(0))
             .context("metadata integrity check failed")?;
         ensure!(integrity == "ok", "metadata integrity check failed");
         let broken: i64 =
-            self.db
-                .query_row("select count(*) from pragma_foreign_key_check", [], |r| {
-                    r.get(0)
-                })?;
+            db.query_row("select count(*) from pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
         ensure!(broken == 0, "metadata contains invalid snapshot references");
-        let active = self.active()?;
-        let branches_checked = self.verify_branch_catalog(&active)?;
-        let mut names = self
-            .db
-            .prepare("select name from snapshots order by rowid")?;
+        let active = catalog_setting(db, "active")?;
+        let branches_checked = Self::verify_branch_catalog(db, &active)?;
+        let mut names = db.prepare("select name from snapshots order by rowid")?;
         let rows = names.query_map([], |r| r.get::<_, String>(0))?;
         let mut count = 0u64;
         let mut bytes = 0u64;
@@ -1365,7 +1403,7 @@ impl Engine {
         for name in rows {
             let name = name?;
             let (id, _, m) = self
-                .load(&name)
+                .load_catalog_snapshot(db, &name)
                 .with_context(|| format!("verify manifest {name}"))?;
             ensure!(valid_uuid(&id), "invalid snapshot identifier");
             count += 1;
@@ -1390,7 +1428,7 @@ impl Engine {
                 }
             }
         }
-        let incomplete: i64 = self.db.query_row(
+        let incomplete: i64 = db.query_row(
             "select count(*) from operations where status='running'",
             [],
             |r| r.get(0),
@@ -1460,6 +1498,39 @@ impl Engine {
             json!({"project":{"name":self.cfg.project.name,"id":self.get("project_id")?},"active":self.active()?,"git_commit":git(&self.root,"HEAD"),"branches":self.branches()?,"archived_branches":self.branches_by_archived(true)?,"snapshots":self.snapshots()?,"operations":self.read_journal()?,"storage":self.storage()?}),
         )
     }
+}
+
+fn catalog_setting(db: &Connection, key: &str) -> Result<String> {
+    Ok(db.query_row("select val from settings where key=?1", [key], |r| r.get(0))?)
+}
+
+fn catalog_branch(db: &Connection, name: &str) -> Result<Branch> {
+    config::id(name)?;
+    db.query_row(
+        "select name,id,parent,source_snapshot,generation from branches where name=?1",
+        [name],
+        row_branch,
+    )
+    .optional()?
+    .context("branch not found")
+}
+
+fn catalog_is_archived(db: &Connection, branch: &Branch) -> Result<bool> {
+    let n: i64 = db.query_row(
+        "select count(*) from settings where key=?1 and val='true'",
+        [format!("archived:{}", branch.id)],
+        |r| r.get(0),
+    )?;
+    Ok(n == 1)
+}
+
+fn live_catalog_branch(db: &Connection, name: &str) -> Result<Branch> {
+    let branch = catalog_branch(db, name)?;
+    ensure!(
+        !catalog_is_archived(db, &branch)?,
+        "branch is archived; unarchive it first"
+    );
+    Ok(branch)
 }
 
 fn row_branch(r: &rusqlite::Row<'_>) -> rusqlite::Result<Branch> {

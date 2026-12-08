@@ -1064,3 +1064,106 @@ fn metadata_backup_is_standalone_and_never_replaces_files() {
         "outside the managed",
     );
 }
+
+#[test]
+fn verifies_backup_catalog_and_its_objects_without_replacing_the_live_catalog() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["branch", "create", "experiment", "--snapshot", "base"]);
+    go(
+        p,
+        &["project", "backup-metadata", "--output", "backup.sqlite3"],
+    );
+    let bytes = fs::read(p.join("backup.sqlite3")).unwrap();
+    go(p, &["checkout", "experiment"]);
+    fs::write(p.join("uploads/report.txt"), "different live bytes").unwrap();
+    go(
+        p,
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "later",
+            "--branch",
+            "main",
+            "--allow-nonatomic",
+        ],
+    );
+    let cmd = [
+        "project",
+        "verify-metadata-backup",
+        "--input",
+        "backup.sqlite3",
+    ];
+    let reviewed = go(p, &cmd);
+    assert_eq!(reviewed["verified"], true);
+    assert_eq!(reviewed["restored"], false);
+    assert_eq!(reviewed["active_branch"], "main");
+    assert_eq!(reviewed["branches_checked"], 2);
+    assert_eq!(reviewed["snapshots"], 1);
+    assert_eq!(go(p, &["status"])["active"], "experiment");
+    assert_eq!(go(p, &["project", "verify"])["snapshots"], 2);
+    assert_eq!(fs::read(p.join("backup.sqlite3")).unwrap(), bytes);
+    assert!(!p.join("backup.sqlite3-journal").exists());
+    assert!(!p.join("backup.sqlite3-wal").exists());
+    assert!(!p.join("backup.sqlite3-shm").exists());
+
+    let backup_snapshot = go(p, &["snapshot", "inspect", "base"]);
+    let file = backup_snapshot["manifest"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "report.txt")
+        .unwrap();
+    let object = p
+        .join(".branchstate/objects")
+        .join(file["hash"].as_str().unwrap());
+    fs::remove_file(object).unwrap();
+    fail(p, &cmd, "verify referenced object in snapshot base");
+    assert_eq!(fs::read(p.join("backup.sqlite3")).unwrap(), bytes);
+}
+
+#[test]
+fn refuses_unrelated_catalogs_journal_sidecars_and_non_catalog_databases() {
+    let d = fixture();
+    let other = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(other.path(), &["init"]);
+    go(
+        other.path(),
+        &["project", "backup-metadata", "--output", "foreign.sqlite3"],
+    );
+    let review = |file| ["project", "verify-metadata-backup", "--input", file];
+    let foreign = other.path().join("foreign.sqlite3");
+    fail(p, &review(foreign.to_str().unwrap()), "different project");
+    fail(
+        p,
+        &review(".branchstate/meta.sqlite3"),
+        "outside the managed state directory",
+    );
+    go(
+        p,
+        &["project", "backup-metadata", "--output", "backup.sqlite3"],
+    );
+    fs::write(p.join("backup.sqlite3-wal"), "an unexpected sidecar").unwrap();
+    fail(
+        p,
+        &review("backup.sqlite3"),
+        "must not have SQLite journal or WAL sidecars",
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("backup.sqlite3-wal")).unwrap(),
+        "an unexpected sidecar"
+    );
+    let fake = Connection::open(p.join("different.sqlite3")).unwrap();
+    fake.execute_batch("pragma user_version=1; create table unrelated(data);")
+        .unwrap();
+    drop(fake);
+    fail(p, &review("different.sqlite3"), "expected catalog tables");
+}

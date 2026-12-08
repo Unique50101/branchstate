@@ -7,7 +7,8 @@ use rusqlite::{
 };
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
+    io::Read,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -16,6 +17,7 @@ use std::{
 const BACKUP_DEADLINE: Duration = Duration::from_secs(30);
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRY_DELAY: Duration = Duration::from_millis(40);
+const MAX_REVIEW_CATALOG: u64 = 256 * 1024 * 1024;
 
 fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     ["-journal", "-wal", "-shm"].into_iter().map(|suffix| {
@@ -101,6 +103,33 @@ fn quick_check(connection: &Connection) -> Result<()> {
 /// domain invariants or validate constraints outside the scope of quick_check.
 pub fn verify_sqlite(path: &Path) -> Result<()> {
     quick_check(&open_source(path)?)
+}
+
+/// Open only a self-contained rollback-mode file, never a live WAL database.
+/// Used for offline review of a previously exported BranchState catalog.
+pub fn open_standalone_catalog(path: &Path) -> Result<Connection> {
+    let path = normalize_parent(path)?;
+    let metadata = crate::config::metadata(&path)?;
+    ensure!(
+        metadata.is_file() && (100..=MAX_REVIEW_CATALOG).contains(&metadata.len()),
+        "metadata backup must be a regular SQLite file between 100 bytes and 256 MiB"
+    );
+    for sidecar in sidecars(&path) {
+        match fs::symlink_metadata(sidecar) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Ok(_) => bail!("metadata backup must not have SQLite journal or WAL sidecars"),
+            Err(e) => return Err(e).context("cannot inspect metadata backup sidecars"),
+        }
+    }
+    let mut header = [0; 100];
+    File::open(&path)?.read_exact(&mut header)?;
+    ensure!(
+        &header[..16] == b"SQLite format 3\0" && header[18..20] == [1, 1],
+        "metadata backup must be a self-contained SQLite database in rollback mode"
+    );
+    let c = open_source(&path)?;
+    c.pragma_update(None, "query_only", true)?;
+    Ok(c)
 }
 
 /// Write a self-contained copy to a new file in the caller's private staging area.
