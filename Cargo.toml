@@ -19,4 +19,4 @@ sha2 = "0.10"
 tempfile = "3"
 tiny_http = "0.12"
 uuid = { version = "1", features = ["v4"] }
-zstd = "0.13"
+zstd = "0.14"
