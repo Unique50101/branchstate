@@ -1,0 +1,24 @@
+name: BranchState State Checks
+description: Validate a local BranchState project and verify existing development snapshots.
+branding:
+  icon: git-branch
+  color: gray-dark
+inputs:
+  binary:
+    description: 'Path to the BranchState executable from your workflow build, relative to GITHUB_WORKSPACE.'
+    required: true
+  project-dir:
+    description: 'BranchState project directory relative to GITHUB_WORKSPACE.'
+    default: '.'
+  command:
+    description: 'One of validate, status, or verify.'
+    default: 'validate'
+  snapshot:
+    description: 'Snapshot name. Required only for verify.'
+    required: false
+outputs:
+  validated:
+    description: 'true if the selected operation completed successfully.'
+runs:
+  using: node24
+  main: packages/github-action/main.cjs
