@@ -976,27 +976,45 @@ impl Engine {
         table: Option<&str>,
     ) -> Result<Value> {
         config::id(resource)?;
+        let kind = self
+            .cfg
+            .resources
+            .get(resource)
+            .context("unknown SQL resource")?
+            .adapter;
+        ensure!(
+            matches!(kind, Adapter::Sqlite | Adapter::Postgresql),
+            "SQL diff requires an SQLite or PostgreSQL resource"
+        );
+        ensure!(
+            kind != Adapter::Postgresql || table.is_none(),
+            "PostgreSQL schema comparison does not support --table"
+        );
         let temp = tempfile::tempdir_in(&self.data)?;
-        for (name, filename) in [(left, "before.db"), (right, "after.db")] {
+        let before = temp.path().join("before.snapshot");
+        let after = temp.path().join("after.snapshot");
+        for (name, path) in [(left, &before), (right, &after)] {
             let (_, _, m) = self.load(name)?;
             let entry = m
                 .entries
                 .iter()
-                .find(|e| e.resource == resource && e.adapter == Adapter::Sqlite)
-                .context("resource is not an SQLite snapshot")?;
-            let p = temp.path().join(filename);
-            let mut f = File::create(&p)?;
+                .find(|e| e.resource == resource && e.adapter == kind)
+                .context("SQL resource missing from snapshot")?;
+            let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
             self.cas.read(
-                entry.hash.as_deref().context("SQLite artifact missing")?,
+                entry.hash.as_deref().context("SQL artifact missing")?,
                 entry.size,
                 &mut f,
             )?;
             f.sync_all()?;
         }
-        crate::sqlite_diff::compare(
-            &temp.path().join("before.db"),
-            &temp.path().join("after.db"),
-            table,
+        if kind == Adapter::Sqlite {
+            return crate::sqlite_diff::compare(&before, &after, table);
+        }
+        let changed = crate::services::pg_schema_changed(&before, &after)?;
+        Ok(
+            json!({"from":left,"to":right,"resource":resource,"adapter":kind,"schema_changed":changed,
+                  "scope":"rendered schema comparison only; no table rows, DDL, ownership, grants, or comments"}),
         )
     }
     pub fn merge_preview(&self, base: &str, left: &str, right: &str) -> Result<Value> {

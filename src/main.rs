@@ -83,7 +83,7 @@ enum Command {
     },
     /// Compare snapshot artifacts. SQLite comparison is byte-level, not row-level.
     Diff { before: String, after: String },
-    /// Compare SQLite schema identifiers, or count changed rows with a declared primary key.
+    /// Compare SQLite schema or keyed rows, or detect PostgreSQL schema changes.
     SqlDiff {
         before: String,
         after: String,

@@ -5,12 +5,13 @@
 use crate::config::Adapter;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -20,6 +21,7 @@ use uuid::Uuid;
 const MAGIC: &[u8] = b"BranchState-Service-1\n";
 const MARKER: &str = "branchstate-service.json";
 const MAX_PAYLOAD: u64 = 512 * 1024 * 1024;
+const MAX_SCHEMA_BYTES: u64 = 32 * 1024 * 1024;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(45);
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const PG_ADMIN: &str = "branchstate_admin";
@@ -98,10 +100,22 @@ fn run(cmd: &mut Command, input: Option<&str>, timeout: Duration) -> Result<Stri
             return Err(error);
         }
     }
+    let status = wait_for_native(&mut child, &program, timeout)?;
+    ensure!(
+        status.success(),
+        "{program} failed ({status}); use trusted local fixtures and matching tools"
+    );
+    output.seek(SeekFrom::Start(0))?;
+    let mut head = Vec::new();
+    output.take(16 * 1024).read_to_end(&mut head)?;
+    Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
+fn wait_for_native(child: &mut Child, program: &str, timeout: Duration) -> Result<ExitStatus> {
     let started = Instant::now();
-    let status = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => return Ok(status),
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(25)),
             Ok(None) => {
                 let _ = child.kill();
@@ -114,15 +128,7 @@ fn run(cmd: &mut Command, input: Option<&str>, timeout: Duration) -> Result<Stri
                 return Err(e).context("waiting for a native tool");
             }
         }
-    };
-    ensure!(
-        status.success(),
-        "{program} failed ({status}); use trusted local fixtures and matching tools"
-    );
-    output.seek(SeekFrom::Start(0))?;
-    let mut head = Vec::new();
-    output.take(16 * 1024).read_to_end(&mut head)?;
-    Ok(String::from_utf8_lossy(&head).into_owned())
+    }
 }
 
 fn parsed_version(text: &str) -> Result<String> {
@@ -806,6 +812,86 @@ fn unseal(artifact: &Path, target: &mut File, current: &Identity) -> Result<()> 
     Ok(())
 }
 
+fn hash_schema(mut output: impl Read, limit: u64) -> Result<[u8; 32]> {
+    let mut buffer = [0; 64 * 1024];
+    let mut size = 0;
+    let mut digest = Sha256::new();
+    loop {
+        let n = output.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        ensure!(
+            size <= limit,
+            "PostgreSQL schema exceeds the comparison size limit"
+        );
+        digest.update(&buffer[..n]);
+    }
+    ensure!(size != 0, "PostgreSQL rendered an empty schema stream");
+    Ok(digest.finalize().into())
+}
+
+fn pg_schema_fingerprint(artifact: &Path, current: &Identity, key: &str) -> Result<[u8; 32]> {
+    let mut raw = NamedTempFile::new_in(artifact.parent().context("artifact parent is required")?)?;
+    unseal(artifact, raw.as_file_mut(), current)?;
+    let mut child = native("pg_restore")
+        .args([
+            "--file=-",
+            "--schema-only",
+            "--no-owner",
+            "--no-privileges",
+            "--no-comments",
+        ])
+        .arg(format!("--restrict-key={key}"))
+        .arg(raw.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("cannot start PostgreSQL schema comparison tool")?;
+    let stdout = child.stdout.take().expect("spawned with a piped stdout");
+    let reader = match thread::Builder::new().spawn(move || hash_schema(stdout, MAX_SCHEMA_BYTES)) {
+        Ok(reader) => reader,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e).context("cannot stream PostgreSQL schema comparison");
+        }
+    };
+    let status = wait_for_native(&mut child, "pg_restore", NATIVE_TIMEOUT);
+    let digest = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("schema reader stopped unexpectedly"));
+    let status = status?;
+    let digest = digest?.context("unable to fingerprint the PostgreSQL schema")?;
+    ensure!(
+        status.success(),
+        "pg_restore could not render the PostgreSQL schema"
+    );
+    Ok(digest)
+}
+
+/// Compare two verified local archive envelopes without a server connection or
+/// running SQL. The same unpredictable key makes the pre/post frames comparable
+/// within this comparison only; rendered SQL is never exposed to a caller.
+pub fn pg_schema_changed(before: &Path, after: &Path) -> Result<bool> {
+    let current = identity(Adapter::Postgresql)?;
+    let minor: u32 = current
+        .version
+        .split('.')
+        .nth(1)
+        .context("missing PostgreSQL minor version")?
+        .parse()?;
+    ensure!(
+        minor >= 6,
+        "schema comparison requires matching PostgreSQL 17.6 or newer 17.x tools"
+    );
+    let key = secret();
+    Ok(pg_schema_fingerprint(before, &current, &key)?
+        != pg_schema_fingerprint(after, &current, &key)?)
+}
+
 /// Capture a native dump or RDB from a BranchState-owned offline resource.
 /// The helper starts only its own short-lived loopback service. The artifact
 /// filename must not exist. No attempt is made to connect to any other DB.
@@ -963,6 +1049,18 @@ pub fn with_running<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_digest_rejects_empty_or_oversized_streams() -> Result<()> {
+        assert!(hash_schema(&b""[..], 4).is_err());
+        assert!(hash_schema(&b"abcde"[..], 4).is_err());
+        assert_eq!(
+            hash_schema(&b"abcd"[..], 4)?,
+            <[u8; 32]>::from(Sha256::digest(b"abcd"))
+        );
+        assert_ne!(hash_schema(&b"abcd"[..], 4)?, hash_schema(&b"dcba"[..], 4)?);
+        Ok(())
+    }
 
     fn pg_app_query(endpoint: &Endpoint, sql: &str) -> Result<String> {
         // A client gets only app privileges, never the adapter's maintenance role.

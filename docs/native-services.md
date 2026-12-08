@@ -24,4 +24,10 @@ PostgreSQL capture uses a logical dump. Redis and Valkey use RDB snapshots inclu
 
 For a full disposable Linux verification across all three services and a directory, run `python3 scripts/verify-native-workflow.py target/debug/branchstate` with the validated tools on PATH. It logs no credentials.
 
+## Compare PostgreSQL snapshots
+
+Run `branchstate sql-diff baseline changed --resource db` to see whether the two locally captured snapshots have different rendered schemas. It uses matching PostgreSQL **17.6 or newer 17.x** tools and compares [schema-only output](https://www.postgresql.org/docs/17/app-pgrestore.html) without asking PostgreSQL to execute it. The command opens no database connection and reports only a change flag, not SQL definitions, hashes, or row values. Ownership, grants, and comments are excluded. Rendered order or formatting changes can be reported even when the schemas behave the same. `--table` and row comparisons remain SQLite-only.
+
+To exercise the PostgreSQL and file fixture without installing cache tools, pass `--postgres-only` to the native acceptance script.
+
 The dedicated [native-services workflow](../.github/workflows/native-services.yml) is configured to run this suite on Ubuntu with pinned Debian tools. It builds an isolated test container and runs the synthetic fixture with no external network, publication credentials or persistent test service. A cross-platform source matrix pass is not a result for this dedicated native suite; check the corresponding workflow run.

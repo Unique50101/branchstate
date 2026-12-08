@@ -708,6 +708,53 @@ fn sqlite_schema_and_keyed_data_diffs_do_not_return_data_values() {
 }
 
 #[test]
+fn sql_diff_rejects_unsupported_adapters_and_postgres_table_mode_before_loading_snapshots() {
+    let d = fixture();
+    let p = d.path();
+    fs::write(
+        p.join("branchstate.yml"),
+        format!("{CONF}  native:\n    adapter: postgresql\n    path: services/native\n"),
+    )
+    .unwrap();
+    go(p, &["init"]);
+    fail(
+        p,
+        &[
+            "sql-diff",
+            "missing",
+            "also-missing",
+            "--resource",
+            "uploads",
+        ],
+        "requires an SQLite or PostgreSQL resource",
+    );
+    fail(
+        p,
+        &[
+            "sql-diff",
+            "missing",
+            "also-missing",
+            "--resource",
+            "native",
+            "--table",
+            "items",
+        ],
+        "does not support --table",
+    );
+    fail(
+        p,
+        &[
+            "sql-diff",
+            "missing",
+            "also-missing",
+            "--resource",
+            "unknown",
+        ],
+        "unknown SQL resource",
+    );
+}
+
+#[test]
 fn renaming_preserves_branch_identity_state_and_parent_links() {
     let d = fixture();
     let p = d.path();
