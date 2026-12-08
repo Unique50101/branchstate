@@ -452,6 +452,10 @@ fn portable_bundle_round_trip_and_truncated_import_is_not_published() {
         rows(&resource(target.path(), "recovered", "database")),
         ["base"]
     );
+    assert_eq!(
+        go(target.path(), &["project", "verify"])["branches_checked"],
+        2
+    );
     let bytes = fs::read(bundle).unwrap();
     for (name, content, error) in [
         ("truncated", bytes[..bytes.len() - 1].to_vec(), "truncated"),
@@ -674,6 +678,82 @@ fn project_verify_deduplicates_and_detects_missing_active_snapshot_objects() {
     std::fs::remove_file(missing).unwrap();
     fail(p, &["project", "verify"], "verify referenced object");
     assert_eq!(go(p, &["snapshot", "list"]).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn project_verify_checks_archived_lineage_and_distinct_managed_generations() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["branch", "create", "parent", "--snapshot", "base"]);
+    go(
+        p,
+        &[
+            "branch",
+            "create",
+            "child",
+            "--from",
+            "parent",
+            "--allow-nonatomic",
+        ],
+    );
+    go(
+        p,
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "child-state",
+            "--branch",
+            "child",
+            "--allow-nonatomic",
+        ],
+    );
+    go(p, &["branch", "archive", "parent", "--yes"]);
+    assert_eq!(go(p, &["project", "verify"])["branches_checked"], 3);
+    let db = Connection::open(p.join(".branchstate/meta.sqlite3")).unwrap();
+    let update = |sql| {
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+    };
+    let original_generation: String = db
+        .query_row(
+            "select generation from branches where name='child'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    update(
+        "update branches set generation=(select generation from branches where name='parent') where name='child'",
+    );
+    fail(p, &["project", "verify"], "share a working generation");
+    db.execute(
+        "update branches set generation=?1 where name='child'",
+        [&original_generation],
+    )
+    .unwrap();
+    update("update branches set parent='unknown' where name='child'");
+    fail(
+        p,
+        &["project", "verify"],
+        "does not match its source snapshot",
+    );
+    update("update branches set parent='parent' where name='child'");
+    update("update snapshots set branch='missing' where name='child-state'");
+    fail(p, &["project", "verify"], "no originating branch");
+    update("update snapshots set branch='child' where name='child-state'");
+    update(
+        "update branches set parent='child',source_snapshot=(select id from snapshots where name='child-state') where name='parent'",
+    );
+    fail(p, &["project", "verify"], "cycle in branch ancestry");
+    update(
+        "update branches set parent='main',source_snapshot=(select id from snapshots where name='base') where name='parent'",
+    );
+    assert_eq!(go(p, &["project", "verify"])["branches_checked"], 3);
+    assert_eq!(rows(&p.join("demo.db")), ["base"]);
 }
 
 #[test]

@@ -1176,6 +1176,81 @@ impl Engine {
         )
     }
 
+    fn verify_branch_catalog(&self, active: &str) -> Result<usize> {
+        ensure!(
+            valid_uuid(&self.get("project_id")?),
+            "invalid project identifier"
+        );
+        self.branch(active)
+            .context("active branch is not available")?;
+        let mut stmt = self.db.prepare(
+            "select b.name,b.id,b.parent,b.source_snapshot,b.generation,s.branch
+             from branches b left join snapshots s on s.id=b.source_snapshot",
+        )?;
+        let branches =
+            stmt.query_map([], |r| Ok((row_branch(r)?, r.get::<_, Option<String>>(5)?)))?;
+        let mut generations = BTreeSet::new();
+        let mut parents = BTreeMap::new();
+        for row in branches {
+            let (branch, snapshot_origin) = row?;
+            config::id(&branch.name).context("invalid stored branch name")?;
+            ensure!(
+                valid_uuid(&branch.id) && branch.name != "imported",
+                "invalid branch identifier"
+            );
+            if branch.name == "main" {
+                ensure!(
+                    branch.generation == "source"
+                        && branch.parent.is_none()
+                        && branch.source_snapshot.is_none()
+                        && !self.is_archived(&branch)?,
+                    "invalid source branch record"
+                );
+            } else {
+                ensure!(valid_uuid(&branch.generation), "invalid branch generation");
+                ensure!(
+                    generations.insert(branch.generation),
+                    "branches share a working generation"
+                );
+                ensure!(
+                    branch.source_snapshot.as_deref().is_some_and(valid_uuid)
+                        && branch.parent.is_some()
+                        && branch.parent == snapshot_origin,
+                    "branch parent does not match its source snapshot"
+                );
+            }
+            parents.insert(branch.name, branch.parent);
+        }
+        ensure!(parents.contains_key("main"), "source branch is missing");
+        // A single parent exists for each managed branch. Walk all lineage
+        // iteratively and reuse already checked paths, including archived branches.
+        let mut checked = BTreeSet::new();
+        for branch in parents.keys() {
+            let mut path = BTreeSet::new();
+            let mut next = Some(branch.as_str());
+            while let Some(name) = next {
+                if checked.contains(name) {
+                    break;
+                }
+                ensure!(path.insert(name), "cycle in branch ancestry");
+                next = parents
+                    .get(name)
+                    .context("branch parent is missing")?
+                    .as_deref()
+                    .filter(|parent| *parent != "imported");
+            }
+            checked.extend(path);
+        }
+        let bad_origins: i64 = self.db.query_row(
+            "select count(*) from snapshots s where s.branch != 'imported'
+             and not exists (select 1 from branches b where b.name=s.branch)",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(bad_origins == 0, "snapshot has no originating branch");
+        Ok(parents.len())
+    }
+
     /// Read-only integrity inspection. Unreferenced objects are not live
     /// snapshot history, and intentionally are not treated as corruption.
     pub fn project_verify(&self) -> Result<Value> {
@@ -1191,9 +1266,7 @@ impl Engine {
                 })?;
         ensure!(broken == 0, "metadata contains invalid snapshot references");
         let active = self.active()?;
-        let _ = self
-            .branch(&active)
-            .context("active branch is not available")?;
+        let branches_checked = self.verify_branch_catalog(&active)?;
         let mut names = self
             .db
             .prepare("select name from snapshots order by rowid")?;
@@ -1203,9 +1276,10 @@ impl Engine {
         let mut verified = BTreeMap::new();
         for name in rows {
             let name = name?;
-            let (_, _, m) = self
+            let (id, _, m) = self
                 .load(&name)
                 .with_context(|| format!("verify manifest {name}"))?;
+            ensure!(valid_uuid(&id), "invalid snapshot identifier");
             count += 1;
             for entry in m.entries {
                 if let Some(h) = entry.hash {
@@ -1234,7 +1308,7 @@ impl Engine {
             |r| r.get(0),
         )?;
         Ok(
-            json!({"verified":true,"active_branch":active,"snapshots":count,"unique_objects_checked":verified.len(),"logical_unique_bytes_checked":bytes,"interrupted_operations":incomplete,"scope":"SQLite metadata and referenced objects; not live resource health or durability certification"}),
+            json!({"verified":true,"active_branch":active,"branches_checked":branches_checked,"snapshots":count,"unique_objects_checked":verified.len(),"logical_unique_bytes_checked":bytes,"interrupted_operations":incomplete,"scope":"SQLite metadata, branch ancestry and referenced objects; not live resource health or durability certification"}),
         )
     }
 
