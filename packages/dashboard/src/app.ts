@@ -2,7 +2,7 @@ type Branch = {name: string; id: string; parent: string | null; source_snapshot:
 type Snapshot = {name: string; id: string; branch: string; created: number; consistency: string; files: number; bytes: number};
 type Operation = {id: string; kind: string; target: string; status: string; started: number};
 type Status = {
-  project: {name: string; id: string}; active: string; branches: Branch[]; snapshots: Snapshot[];
+  project: {name: string; id: string}; active: string; branches: Branch[]; archivedBranches: Branch[] | null; snapshots: Snapshot[];
   operations: Operation[]; storage: {objects: number; stored_bytes: number};
 };
 type View = 'overview' | 'branches' | 'snapshots' | 'operations' | 'storage';
@@ -10,7 +10,7 @@ type RecordValue = Record<string, unknown>;
 
 const headings: Record<View, [string, string]> = {
   overview: ['Workspace overview', 'Branch ancestry, checkpoints, and storage for this project.'],
-  branches: ['Branch explorer', 'Inspect ancestry, base snapshots, and the materialized generation for each branch.'],
+  branches: ['Branch explorer', 'Inspect live ancestry, archived branches, and their stored generations.'],
   snapshots: ['Snapshot timeline', 'Inspect recorded checkpoints, their sizes, and reported consistency.'],
   operations: ['Operation journal', 'Review recorded actions, including unfinished or failed operations.'],
   storage: ['Object storage', 'Inspect the on-disk size and object count reported by the local store.'],
@@ -48,6 +48,12 @@ function arr(x: unknown): RecordValue[] {
   if (!Array.isArray(x)) throw new Error('Invalid status data');
   return x.map(obj);
 }
+function branchRecords(value: unknown): Branch[] {
+  return arr(value).map(r => ({
+    name: string(r.name), id: string(r.id), parent: nullable(r.parent),
+    source_snapshot: nullable(r.source_snapshot), generation: string(r.generation),
+  }));
+}
 function decode(raw: string): Status {
   const data = obj(JSON.parse(raw));
   const project = obj(data.project);
@@ -55,10 +61,8 @@ function decode(raw: string): Status {
   return {
     project: {name: string(project.name), id: string(project.id)},
     active: string(data.active),
-    branches: arr(data.branches).map(r => ({
-      name: string(r.name), id: string(r.id), parent: nullable(r.parent),
-      source_snapshot: nullable(r.source_snapshot), generation: string(r.generation),
-    })),
+    branches: branchRecords(data.branches),
+    archivedBranches: data.archived_branches === undefined ? null : branchRecords(data.archived_branches),
     snapshots: arr(data.snapshots).map(r => ({
       name: string(r.name), id: string(r.id), branch: string(r.branch), created: count(r.created),
       consistency: string(r.consistency), files: count(r.files), bytes: count(r.bytes),
@@ -147,16 +151,45 @@ function branchesView(state: Status, details = false): HTMLElement {
   return container;
 }
 
+function archivedBranchesView(state: Status): HTMLElement {
+  const branches = state.archivedBranches;
+  if (branches === null) return el('p','empty','This engine does not report archived branches.');
+  if (branches.length === 0) return el('p','empty','No archived branches.');
+  const names = new Map([...state.branches, ...branches].map(b => [b.id, b.name]));
+  const snapshotNames = new Map(state.snapshots.map(s => [s.id, s.name]));
+  const list = el('ul','archived-list timeline');
+  const limit = 500;
+  for (const branch of branches.slice(0, limit)) {
+    const row = el('li', 'branch-row');
+    const details = el('div');
+    const name = el('strong','',branch.name);
+    name.title = 'Branch ID: ' + branch.id;
+    details.append(name);
+    if (branch.parent !== null) details.append(el('small','','Parent: ' + (names.get(branch.parent) ?? branch.parent)));
+    if (branch.source_snapshot !== null) {
+      details.append(el('small','','From snapshot: ' + (snapshotNames.get(branch.source_snapshot) ?? short(branch.source_snapshot))));
+    }
+    details.append(el('small','','Retained generation: ' + branch.generation));
+    row.append(details,badge('ARCHIVED'));
+    list.append(row);
+  }
+  if (branches.length <= limit) return list;
+  const container = el('div');
+  container.append(list,el('p','empty','Showing ' + limit + ' of ' + branches.length + ' archived branches.'));
+  return container;
+}
+
 function snapshotsView(state: Status, limit: number): HTMLElement {
   if (!state.snapshots.length) return el('p','empty','No snapshots yet. Create a checkpoint with the BranchState CLI.');
   const newest = [...state.snapshots].sort((a, b) => b.created - a.created).slice(0, limit);
   const list = el('ol', 'timeline');
+  const branchNames = new Map([...state.branches, ...(state.archivedBranches ?? [])].map(b => [b.id, b.name]));
   for (const s of newest) {
     const row = el('li', 'time-row');
     const item = el('div');
     const name = el('strong', '', s.name || short(s.id));
     name.title = s.id;
-    const branch = state.branches.find(b => b.id === s.branch)?.name ?? s.branch;
+    const branch = branchNames.get(s.branch) ?? s.branch;
     item.append(name, el('small', '', branch + ' · ' + pretty(s.consistency) + ' · ' + number.format(s.files) + (s.files === 1 ? ' file · ' : ' files · ') + bytes(s.bytes)));
     row.append(item, time(s.created));
     list.append(row);
@@ -257,7 +290,7 @@ function render() {
   if (view === 'overview') {
     const stats = el('div', 'stats');
     stats.append(
-      stat('Branches', number.format(s.branches.length), 'Registered environments'),
+      stat('Branches', number.format(s.branches.length), 'Unarchived environments'),
       stat('Snapshots', number.format(s.snapshots.length), 'Recorded checkpoints'),
       stat('Objects', number.format(s.storage.objects), 'Local content store'),
       stat('Stored data', bytes(s.storage.stored_bytes), 'On-disk object size')
@@ -267,7 +300,10 @@ function render() {
       panel('Recent snapshots','Latest checkpoints first.',snapshotsView(s, 6)));
     section.append(stats,grid,panel('Recent operations','Latest recorded activity for this workspace.',operationsView(s, 6)));
   } else if (view === 'branches') {
-    section.append(panel('Branch ancestry','Branches are grouped under their reported parent.',branchesView(s, true)));
+    section.append(
+      panel('Branch ancestry','Unarchived branches are grouped under their reported parent.',branchesView(s, true)),
+      panel('Archived branches','Working state is retained. This dashboard is read only; use the CLI to unarchive a branch.',archivedBranchesView(s)),
+    );
   } else if (view === 'snapshots') {
     section.append(panel('Recorded checkpoints','Files, logical bytes, and consistency as reported by the engine.',snapshotsView(s, 100)));
   } else if (view === 'operations') {

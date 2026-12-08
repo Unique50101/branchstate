@@ -1,7 +1,7 @@
 # BranchState’s local dashboard
 
 A read-only interface for an existing BranchState workspace. It displays the
-branch tree, snapshot timeline, operation journal and storage totals reported by
+live branch tree, archived branch metadata, snapshot timeline, operation journal and storage totals reported by
 the local engine. It is not a separate hosted product. The UI never probes a
 cloud service or mutates a workspace.
 
@@ -21,7 +21,9 @@ Open the URL printed by `branchstate dashboard`. The dashboard requests
 `GET /api/v1/status` from the same loopback origin, refreshes every 15 seconds
 while visible, and offers a manual refresh. If the engine disconnects, the last
 loaded data remains visible with a stale-data warning. No placeholders replace
-missing engine data. Use the CLI for write operations.
+missing engine data. Older engines that do not report archives are identified
+in Branch Explorer rather than being presented as an empty archive. Use the CLI
+for write operations, including archive and unarchive.
 
 Optional real-browser fixture test (not an end-to-end test of the Rust engine):
 

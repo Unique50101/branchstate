@@ -28,7 +28,9 @@ const server = createServer((req,res) => {
   if (req.url === '/api/v1/status') {
     requests++;
     res.writeHead(state === 'error' ? 503 : 200, {'content-type':'application/json'});
-    return res.end(JSON.stringify(state === 'malformed' ? {unexpected:true} : demo));
+    const payload = state === 'malformed' ? {unexpected:true}
+      : state === 'empty-archive' ? {...demo,archived_branches:[]} : demo;
+    return res.end(JSON.stringify(payload));
   }
   if (Object.hasOwn(routes, req.url)) {
     res.writeHead(200,{'content-type': types[req.url]});
@@ -56,6 +58,10 @@ try {
   await page.getByRole('heading',{name:'Branch explorer'}).waitFor();
   assert.equal(await page.locator('.branch-list > li > ol').count(), 1, 'child branch is nested');
   await page.getByText('Generation: g2',{exact:true}).waitFor();
+  await page.getByText('This engine does not report archived branches.',{exact:true}).waitFor();
+  state = 'empty-archive';
+  await page.getByRole('button',{name:/refresh/i}).click();
+  await page.getByText('No archived branches.',{exact:true}).waitFor();
   await page.getByRole('link',{name:'Snapshots'}).click();
   await page.getByText('before-change',{exact:true}).waitFor();
   await page.getByText('main · per resource · 3 files · 2 KiB',{exact:true}).waitFor();
@@ -85,7 +91,7 @@ try {
     await page.getByText('Connected',{exact:true}).waitFor();
     await page.screenshot({path:process.env.BRANCHSTATE_TEST_SCREENSHOT,fullPage:true});
   }
-  console.log('Chromium passed: API, graph, snapshots, journal, storage, literal labels, error recovery, mobile.');
+  console.log('Chromium passed: API, graph, snapshots, journal, storage, literal labels, archive compatibility and empty state, error recovery, mobile.');
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

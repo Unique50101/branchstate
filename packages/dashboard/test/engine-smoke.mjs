@@ -32,6 +32,7 @@ try {
   const payload = await fetch(url + '/api/v1/status').then(r=>r.json());
   assert.equal(payload.project.id,expected.project.id);
   assert.deepEqual(payload.branches,expected.branches);
+  assert.deepEqual(payload.archived_branches,[]);
   assert.deepEqual(payload.snapshots,expected.snapshots);
   const rejected = await fetch(url + '/api/v1/status',{method:'POST'});
   assert.equal(rejected.status,405);
@@ -61,15 +62,32 @@ try {
     await page.screenshot({path:join(screenshotDir,name + '.png'),fullPage:true});
   };
   await capture('overview');
+  const archived = invoke('branch','archive','experiment','--yes');
+  assert.equal(archived.archived,true);
+  assert.equal(archived.data_retained,true);
+  const updated = invoke('status');
+  assert.deepEqual(updated.branches.map(b=>b.name),['main','prototype']);
+  assert.deepEqual(updated.archived_branches.map(b=>b.name),['experiment']);
+  await page.getByRole('button',{name:/refresh/i}).click();
+  await page.waitForFunction(()=>document.querySelector('.stat strong')?.textContent==='2');
   for (const [label, heading] of [['Branches','Branch explorer'],['Snapshots','Snapshot timeline'],
     ['Operations','Operation journal'],['Storage','Object storage']]) {
     await page.getByRole('link',{name:label}).click();
     await page.getByRole('heading',{name:heading}).waitFor();
-    if (label === 'Operations') assert.equal(await page.locator('tbody tr').count(),expected.operations.length);
+    if (label === 'Branches') {
+      const archivedPanel = page.getByRole('heading',{name:'Archived branches'}).locator('../..');
+      await archivedPanel.getByText('experiment',{exact:true}).waitFor();
+      await archivedPanel.getByText('ARCHIVED',{exact:true}).waitFor();
+      await archivedPanel.getByText('From snapshot: baseline',{exact:true}).waitFor();
+      await archivedPanel.getByText('Retained generation: ' + updated.archived_branches[0].generation,{exact:true}).waitFor();
+      assert.equal(await page.locator('.branch-list').getByText('experiment',{exact:true}).count(),0);
+      assert.equal(await archivedPanel.getByRole('button').count(),0);
+    }
+    if (label === 'Operations') assert.equal(await page.locator('tbody tr').count(),updated.operations.length);
     await capture(label.toLowerCase());
   }
   assert.deepEqual(errors,[]);
-  console.log('Rust engine + Chromium passed: real checkpoint, isolated branches, active context, journal, store totals, and read-only HTTP.');
+  console.log('Rust engine + Chromium passed: real checkpoint, isolated branches, archive refresh, active context, journal, store totals, and read-only HTTP.');
 } finally {
   await browser?.close();
   if(daemon && daemon.exitCode === null){daemon.kill(); await once(daemon,'exit',{signal:AbortSignal.timeout(5000)});}
