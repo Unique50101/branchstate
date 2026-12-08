@@ -644,3 +644,59 @@ fn retention_preview_respects_pins_and_archived_branch_references() {
     go(p, &["snapshot", "delete", "pinned", "--yes"]);
     fail(p, &["snapshot", "delete", "base", "--yes"], "referenced");
 }
+
+#[test]
+fn metadata_backup_is_standalone_and_never_replaces_files() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    go(p, &["snapshot", "pin", "base"]);
+    go(p, &["branch", "create", "experiment", "--snapshot", "base"]);
+    let backup = go(
+        p,
+        &["project", "backup-metadata", "--output", "backup.sqlite3"],
+    );
+    assert_eq!(backup["verified"], true);
+    let copy = Connection::open_with_flags(
+        p.join("backup.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let different: String = copy
+        .query_row("pragma quick_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(different, "ok");
+    let stored: i64 = copy
+        .query_row("select count(*) from branches", [], |r| r.get(0))
+        .unwrap();
+    let pinned: i64 = copy
+        .query_row(
+            "select count(*) from settings where key like 'pinned:%' and val='true'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((stored, pinned), (2, 1));
+    assert!(!p.join("backup.sqlite3-wal").exists());
+    let original = std::fs::read(p.join("backup.sqlite3")).unwrap();
+    fail(
+        p,
+        &["project", "backup-metadata", "--output", "backup.sqlite3"],
+        "will not be overwritten",
+    );
+    assert_eq!(std::fs::read(p.join("backup.sqlite3")).unwrap(), original);
+    fail(
+        p,
+        &[
+            "project",
+            "backup-metadata",
+            "--output",
+            ".branchstate/output",
+        ],
+        "outside the managed",
+    );
+}

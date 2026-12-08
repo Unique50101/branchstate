@@ -117,6 +117,11 @@ enum ConfigCmd {
 enum ProjectCmd {
     /// Check project metadata and every unique referenced snapshot object.
     Verify,
+    /// Export and verify the metadata catalog only; never copies live resource contents.
+    BackupMetadata {
+        #[arg(long)]
+        output: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum BranchCmd {
@@ -292,6 +297,9 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
             match other {
                 Command::Status => e.status()?,
                 Command::Project(ProjectCmd::Verify) => e.project_verify()?,
+                Command::Project(ProjectCmd::BackupMetadata { output }) => {
+                    e.backup_metadata(&root.join(output))?
+                }
                 Command::Branch(BranchCmd::List) => json!(e.branches()?),
                 Command::Branch(BranchCmd::Archived) => json!(e.branches_by_archived(true)?),
                 Command::Branch(BranchCmd::Archive { name, .. }) => e.archive_branch(name, true)?,

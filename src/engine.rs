@@ -1108,6 +1108,45 @@ impl Engine {
         }
         Ok(out)
     }
+    pub fn backup_metadata(&self, output: &Path) -> Result<Value> {
+        let name = output
+            .file_name()
+            .context("metadata backup output must name a file")?;
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize()
+            .context("metadata backup output directory was not found")?;
+        ensure!(
+            !parent.starts_with(self.data.canonicalize()?),
+            "metadata backups must be outside the managed state directory"
+        );
+        let target = parent.join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {
+                anyhow::bail!("metadata backup destination exists; it will not be overwritten")
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e).context("cannot inspect metadata backup destination"),
+        }
+        let scratch = tempfile::tempdir_in(&parent)?;
+        let stage = scratch.path().join("metadata.sqlite3");
+        artifacts::capture_sqlite(&self.data.join("meta.sqlite3"), &stage)?;
+        let mut checked = File::open(&stage)?;
+        let mut candidate = tempfile::NamedTempFile::new_in(&parent)?;
+        let bytes = io::copy(&mut checked, &mut candidate)?;
+        candidate.as_file().sync_all()?;
+        candidate
+            .persist_noclobber(&target)
+            .map_err(|e| e.error)
+            .context("cannot publish metadata backup without overwriting the destination")?;
+        sync_dir(&parent)?;
+        Ok(
+            json!({"path":target,"bytes":bytes,"verified":true,"scope":"metadata only; snapshot objects and live resources are not included"}),
+        )
+    }
+
     /// Read-only integrity inspection. Unreferenced objects are not live
     /// snapshot history, and intentionally are not treated as corruption.
     pub fn project_verify(&self) -> Result<Value> {

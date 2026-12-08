@@ -43,6 +43,7 @@ Use `branchstate branch rename experiment payment-test` to change the name witho
 - Use `branchstate recover list` after a process interruption, then `branchstate recover abort <operation-id> --yes` for the interrupted operation. Retry after review. Recovery preserves staging rather than deleting it.
 - Run `branchstate project verify` to check project metadata and every unique object referenced by its snapshots. It does not modify state or check live services.
 - Protect important snapshots with `branchstate snapshot pin baseline`. `branchstate snapshot retention --keep 5 --dry-run` lists older deletion candidates without removing anything; pins and live or archived branch references are always kept.
+- Save a verified catalog copy with `branchstate project backup-metadata --output metadata-copy.sqlite3`. It contains catalog metadata, not snapshot objects or live resource data, and never overwrites an existing file. Automatic metadata restore is not implemented.
 - Check reclaimable immutable objects with `branchstate storage gc --dry-run`. `storage gc --yes` discards only objects not referenced by any verified manifest. `snapshot delete <name> --yes` refuses snapshots referenced by branches.
 
 ## The limits that matter
