@@ -17,6 +17,13 @@ const id = (value, label) => {
   }
   return value;
 };
+const projectFile = (value, label) => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 512
+      || !value.split('/').every(part => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(part))) {
+    throw new TypeError(label + ' must be a project-relative filename');
+  }
+  return value;
+};
 const absolute = (value, kind) => {
   if (typeof value !== 'string' || !isAbsolute(value)) throw new TypeError(kind + ' must be an absolute path');
   const path = realpathSync(value);
@@ -33,10 +40,7 @@ export class BranchState {
   #timeout;
 
   constructor({binary, projectDir, config = 'branchstate.yml', timeoutMs = 10_000}) {
-    if (typeof config !== 'string' || config.length === 0 || config.length > 512
-        || !config.split('/').every(part => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(part))) {
-      throw new TypeError('config must be a project-relative filename');
-    }
+    projectFile(config,'config');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 120_000) {
       throw new RangeError('timeoutMs must be between 100 and 120000');
     }
@@ -49,26 +53,38 @@ export class BranchState {
     this.#timeout = timeoutMs;
   }
 
-  #checkConfig() {
+  #checkFile(filename, code, optional) {
     let current = this.#root;
-    for (const part of this.#config.split('/')) {
+    const message = 'The file must be a regular file inside the project without symlinks.';
+    const parts = filename.split('/');
+    for (const [i, part] of parts.entries()) {
       current = join(current, part);
+      let meta;
+      try { meta = lstatSync(current); }
+      catch (error) {
+        if (optional && error.code === 'ENOENT') break; // The CLI reports missing config files.
+        throw new BranchStateError(code, message);
+      }
+      if (meta.isSymbolicLink() || (i === parts.length - 1 ? !meta.isFile() : !meta.isDirectory())) {
+        throw new BranchStateError(code, message);
+      }
       try {
-        const meta = lstatSync(current);
         const bound = relative(this.#root, realpathSync(current));
-        if (meta.isSymbolicLink() || bound === '..' || bound.startsWith('..' + sep) || isAbsolute(bound)) {
-          throw new BranchStateError('config_scope', 'The configured file must stay inside the project without symlinks.');
+        if (bound === '..' || bound.startsWith('..' + sep) || isAbsolute(bound)) {
+          throw new BranchStateError(code, message);
         }
       } catch (error) {
-        if (error.code === 'ENOENT') break; // init may create a missing config.
         if (error instanceof BranchStateError) throw error;
-        throw new BranchStateError('config_scope', 'Cannot validate the configured file path.');
+        throw new BranchStateError(code, message);
       }
     }
   }
 
-  #run(args, {signal} = {}) {
-    try { this.#checkConfig(); } catch (error) { return Promise.reject(error); }
+  #run(args, {signal} = {}, inputFile = null) {
+    try {
+      this.#checkFile(this.#config, 'config_scope', true);
+      if (inputFile !== null) this.#checkFile(inputFile, 'input_scope', false);
+    } catch (error) { return Promise.reject(error); }
     const argv = ['--project-dir', this.#root, '--config', this.#config, '--json', ...args];
     return new Promise((resolve, reject) => {
       execFile(this.#binary, argv, {
@@ -94,6 +110,15 @@ export class BranchState {
   init(options) { return this.#run(['init'], options); }
   status(options) { return this.#run(['status'], options); }
   doctor(options) { return this.#run(['doctor'], options); }
+  verifyProject(options) { return this.#run(['project','verify'], options); }
+  verifyMetadataBackup(file, options) {
+    const input = projectFile(file,'backup');
+    return this.#run(['project','verify-metadata-backup','--input',input], options, input);
+  }
+  previewMetadataRestore(file, options) {
+    const input = projectFile(file,'backup');
+    return this.#run(['project','preview-metadata-restore','--input',input], options, input);
+  }
   discover(options) { return this.#run(['discover','--dry-run'], options); }
   validateConfig(options) { return this.#run(['config','validate'],options); }
   listBranches(options) { return this.#run(['branch','list'], options); }
@@ -108,6 +133,11 @@ export class BranchState {
   storageStatus(options) { return this.#run(['storage','status'], options); }
   gcPreview(options) { return this.#run(['storage','gc','--dry-run'], options); }
   recoveryStatus(options) { return this.#run(['recover','list'], options); }
+  recoveryInventory(options) { return this.#run(['recover','inventory'], options); }
+  rehearseMigration(snapshot, {resource, script, signal}) {
+    const input = projectFile(script,'migration script');
+    return this.#run(['migration','rehearse',id(snapshot,'snapshot'),'--resource',id(resource,'resource'),'--script',input], {signal}, input);
+  }
 
   createSnapshot(name, {branch, allowNonAtomic = false, signal} = {}) {
     const args = ['snapshot','create','--name',id(name,'snapshot')];

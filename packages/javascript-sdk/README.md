@@ -18,6 +18,8 @@ console.log(await workspace.verifySnapshot('before-change'));
 await workspace.restoreToNewBranch('before-change', 'experiment');
 ```
 
+Use `verifyProject()` and `recoveryInventory()` for read-only checks. For an existing catalog copy, use `verifyMetadataBackup('backup.sqlite3')` or `previewMetadataRestore('backup.sqlite3')`. `rehearseMigration('before-change', {resource: 'database', script: 'migrations/change.sql'})` runs trusted SQL only on a disposable SQLite copy. Backup and migration input paths must be existing project-relative regular files without symlinks.
+
 Methods map to supported CLI commands and return parsed JSON. The wrapper
 does not expose a raw command, overwrite, destructive cleanup or merge execution.
 It limits output to 4 MiB and reports failures without forwarding CLI stderr.
@@ -25,4 +27,4 @@ A timeout or cancellation does not guarantee rollback: inspect the CLI
 operation journal before retrying a mutation.
 
 Run `npm test` inside this directory. With `BRANCHSTATE_TEST_BINARY` set to the
-absolute path to your binary, it also runs a temporary real-project workflow.
+absolute path to your binary, it also runs temporary real-project workflows (Node.js 24 in CI).
