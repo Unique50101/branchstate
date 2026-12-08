@@ -406,3 +406,62 @@ fn portable_bundle_round_trip_and_truncated_import_is_not_published() {
         fail(target.path(), &["snapshot", "verify", name], "not found");
     }
 }
+
+#[test]
+fn sqlite_schema_and_keyed_data_diffs_do_not_return_data_values() {
+    let d = fixture();
+    let p = d.path();
+    let db = Connection::open(p.join("demo.db")).unwrap();
+    db.execute_batch("create table stock(sku text primary key, qty integer not null); insert into stock values('private-key',5),('deleted',2);").unwrap();
+    go(p, &["init"]);
+    go(
+        p,
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "before",
+            "--allow-nonatomic",
+        ],
+    );
+    db.execute_batch("update stock set qty=1 where sku='private-key'; delete from stock where sku='deleted'; insert into stock values('added',3); create index stockqty on stock(qty);").unwrap();
+    go(
+        p,
+        &["snapshot", "create", "--name", "after", "--allow-nonatomic"],
+    );
+    let schema = go(
+        p,
+        &["sql-diff", "before", "after", "--resource", "database"],
+    );
+    assert_eq!(schema["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(schema["changes"][0]["name"], "stockqty");
+    let counts = go(
+        p,
+        &[
+            "sql-diff",
+            "before",
+            "after",
+            "--resource",
+            "database",
+            "--table",
+            "stock",
+        ],
+    );
+    assert_eq!(counts["added"], 1);
+    assert_eq!(counts["removed"], 1);
+    assert_eq!(counts["changed"], 1);
+    assert!(!counts.to_string().contains("private-key"));
+    fail(
+        p,
+        &[
+            "sql-diff",
+            "before",
+            "after",
+            "--resource",
+            "database",
+            "--table",
+            "messages",
+        ],
+        "primary key",
+    );
+}

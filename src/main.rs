@@ -3,6 +3,7 @@ mod cas;
 mod config;
 mod engine;
 mod portable;
+mod sqlite_diff;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use engine::Engine;
@@ -76,6 +77,15 @@ enum Command {
     },
     /// Compare snapshot artifacts. SQLite comparison is byte-level, not row-level.
     Diff { before: String, after: String },
+    /// Compare SQLite schema identifiers, or count changed rows with a declared primary key.
+    SqlDiff {
+        before: String,
+        after: String,
+        #[arg(long)]
+        resource: String,
+        #[arg(long)]
+        table: Option<String>,
+    },
     /// Compare three snapshots without writing or merging resources.
     Merge {
         base: String,
@@ -233,6 +243,13 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                     new_branch,
                 } => e.branch_create(new_branch, None, Some(snapshot), false, "restore")?,
                 Command::Diff { before, after } => e.diff(before, after)?,
+                Command::SqlDiff {
+                    before,
+                    after,
+                    resource,
+                    table,
+                } => e.sql_diff(before, after, resource, table.as_deref())?,
+
                 Command::Export {
                     snapshot, output, ..
                 } => e.export_snapshot(snapshot, &root.join(output))?,
