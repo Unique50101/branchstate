@@ -29,6 +29,7 @@ const spec = (name, description, labels, invoke) => ({
 function catalog(sdk) {
   return [
     spec('branchstate_status','Describe the selected project, active branch, checkpoints and recent operation metadata.',[],(_,o)=>sdk.status(o)),
+    spec('branchstate_verify_project','Check catalog integrity and referenced object digests in the selected project.',[],(_,o)=>sdk.verifyProject(o)),
     spec('branchstate_discover','List resource hints without opening credentials or connecting to services.',[],(_,o)=>sdk.discover(o)),
     spec('branchstate_validate_config','Validate the selected project’s BranchState config.',[],(_,o)=>sdk.validateConfig(o)),
     spec('branchstate_list_branches','List local-managed branches and ancestry.',[],(_,o)=>sdk.listBranches(o)),
@@ -45,6 +46,7 @@ function catalog(sdk) {
       ({base,left,right},o)=>sdk.mergePreview(base,left,right,o)),
     spec('branchstate_storage_status','Read object-store counts and sizes.',[],(_,o)=>sdk.storageStatus(o)),
     spec('branchstate_recovery_status','Read the operation and recovery journal without changing it.',[],(_,o)=>sdk.recoveryStatus(o)),
+    spec('branchstate_recovery_inventory','Report missing working directories and retained staging by identifier, without following links or deleting entries.',[],(_,o)=>sdk.recoveryInventory(o)),
   ];
 }
 function rpcError(id,code,message) { return {jsonrpc:'2.0',id,error:{code,message}}; }

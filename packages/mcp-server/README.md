@@ -27,7 +27,7 @@ Example local MCP-client configuration (adapt to your client's settings format):
 Available read-only operations: project status and discovery, config validation,
 branch listing and inspection without absolute resource paths, snapshot
 listing and checksum verification, artifact differences, dry-run three-way
-comparison, local storage statistics, and recovery journal inspection. It does
+comparison, local storage statistics, project integrity verification, and working-directory inventory alongside recovery journal inspection. The new checks accept no file input, do not follow working-directory links, and do not start database services, rehearse migrations, or delete any data. It does
 not accept raw shell commands or mutate project state. It does not transfer
 database records or file contents. Resource names and relative artifact paths
 are still visible to an authorized local MCP client; do not share a workspace

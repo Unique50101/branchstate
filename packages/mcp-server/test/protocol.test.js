@@ -53,9 +53,12 @@ test('stdio negotiation, ping, bounded framing and read-only catalog', async () 
   assert.equal(by(2).result.protocolVersion,'2025-06-18');
   assert.deepEqual(by(3).result,{});
   const tools=by(4).result.tools;
-  assert.ok(tools.length>=10);
+  assert.equal(tools.length,13);
   assert.ok(tools.every(t=>t.annotations.readOnlyHint && !t.annotations.destructiveHint));
   assert.ok(tools.every(t=>Object.values(t.inputSchema.properties).every(p=>p.type==='string')));
+  assert.deepEqual(tools.find(t=>t.name==='branchstate_recovery_inventory').inputSchema.properties,{});
+  assert.deepEqual(tools.find(t=>t.name==='branchstate_verify_project').inputSchema.properties,{});
+  assert.equal(tools.some(t=>t.name.includes('rehearse') || t.name.includes('metadata_restore')),false);
   for (const id of [5,6,7]) assert.equal(by(id).error.code,-32602);
   assert.equal(by(8).error.code,-32601);
 });
@@ -84,6 +87,8 @@ test('stdio MCP reads an actual local Rust engine project', {skip:!binary}, asyn
     call(4,'branchstate_verify_snapshot',{name:'start'}),
     call(5,'branchstate_diff',{before:'start',after:'start'}),
     call(6,'branchstate_verify_snapshot',{name:'missing'}),
+    call(7,'branchstate_verify_project',{}),
+    call(8,'branchstate_recovery_inventory',{}),
   ],binary);
   const by=id=>results.find(m=>m.id===id).result;
   assert.deepEqual(by(2).structuredContent.data,initial);
@@ -92,6 +97,10 @@ test('stdio MCP reads an actual local Rust engine project', {skip:!binary}, asyn
   assert.equal(by(4).structuredContent.data.verified,true);
   assert.equal(by(5).isError,undefined);
   assert.equal(by(6).isError,true);
+  assert.equal(by(7).structuredContent.data.verified,true);
+  assert.equal(by(8).structuredContent.data.owned_directories_present,1);
+  assert.equal(by(8).structuredContent.data.changes_made,false);
+  assert.doesNotMatch(by(8).content[0].text,/branchstate-mcp-test-/);
   assert.deepEqual(cli('status'),initial);
 });
 
@@ -112,7 +121,7 @@ test('official MCP TypeScript SDK interoperates with the real BranchState server
   try {
     await client.connect(transport);
     const tools=await client.listTools();
-    assert.equal(tools.tools.length,11);
+    assert.equal(tools.tools.length,13);
     assert.equal(tools.tools.find(x=>x.name==='branchstate_status').annotations.readOnlyHint,true);
     const result=await client.callTool({name:'branchstate_status',arguments:{}});
     assert.equal(result.structuredContent.data.active,'main');
