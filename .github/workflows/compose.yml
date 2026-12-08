@@ -1,0 +1,35 @@
+name: Compose branch isolation
+
+on:
+  push:
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'scripts/verify-compose-workflow.sh', '.github/workflows/compose.yml']
+  pull_request:
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'scripts/verify-compose-workflow.sh', '.github/workflows/compose.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the BranchState CLI
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --bin branchstate
+      - name: Inspect local Docker tools and fetch the pinned synthetic fixture
+        run: |
+          docker --host unix:///var/run/docker.sock compose version
+          docker --host unix:///var/run/docker.sock pull --platform linux/amd64 \
+            docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+      - name: Check two branch mounts, source isolation, and baseline restoration
+        run: bash scripts/verify-compose-workflow.sh target/debug/branchstate

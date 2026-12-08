@@ -25,4 +25,6 @@ Repeat `--mount` for each configured `local-files` directory to expose at `/bran
 
 This is not a database or orchestration adapter. The generator does not bind SQLite databases, manage native services inside Compose, check app health, or start and stop containers. It does not prevent you from changing a host path after generation. Rerender after moving the project. If a file needs to change, edit the branch's own working copy rather than remounting its storage writable.
 
+The [synthetic Compose acceptance test](../scripts/verify-compose-workflow.sh) checks two independent branch mounts, preservation of the source and an unrelated directory, and a verified restore. It can validate the generated documents without a daemon using `--config-only` and an absolute `BRANCHSTATE_COMPOSE_CONFIG_BIN` pointing to a trusted standalone Compose v2 executable. Without `--config-only`, it uses the local Linux Docker socket and an already available, digest-pinned Debian fixture image; it does not pull images itself.
+
 References: [Compose container options](https://docs.docker.com/reference/compose-file/container-spec/) and [project-name precedence](https://docs.docker.com/compose/how-tos/project-name/).
