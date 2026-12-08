@@ -2,7 +2,7 @@
 
 **Branch everything. Experiment without fear.** A local-first application-state branching toolkit from Unique Open Sources. BranchState snapshots SQLite and local files, with optional managed PostgreSQL, Redis and Valkey adapters. Restores go into separate writable environments without overwriting the source.
 
-**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The [source build and test matrix](https://github.com/Unique50101/branchstate/actions/runs/48052303491) has passed on Linux, macOS and Windows. This does not verify installers or native-service operation on all three platforms.
+**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The [source build and test matrix](https://github.com/Unique50101/branchstate/actions/runs/48058265965) for `a06dd52` passed on Linux, macOS and Windows. This does not verify installers or native-service operation on all three platforms.
 
 ## Quick start
 
@@ -58,4 +58,4 @@ Use `branchstate branch rename experiment payment-test` to change the name witho
 - Optional [managed PostgreSQL, Redis, and Valkey](docs/native-services.md) run with matching local tools on authenticated loopback. Compose-based database runtimes, multi-container coordination and remote services are not supported.
 - Export and import verified SQLite/file snapshots using `branchstate export baseline --output baseline.bsnap --allow-plaintext` and `branchstate import baseline.bsnap --name received`. Use a matching config in the destination project. No encryption or signature is provided; treat backups as private.
 
-[Development status](docs/development-status.md) · [Security model](docs/security-model.md) · [Market research](docs/market-research.md) · [Roadmap](ROADMAP.md)
+[Development status](docs/development-status.md) · [Benchmarks](docs/benchmarks/) · [Security model](docs/security-model.md) · [Market research](docs/market-research.md) · [Roadmap](ROADMAP.md)

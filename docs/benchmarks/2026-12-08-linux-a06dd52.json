@@ -1,0 +1,78 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "logical_cpus": 9,
+  "dataset": {
+    "local_files": 32,
+    "local_file_bytes": 4194304,
+    "sqlite_rows": 10000,
+    "initial_snapshot_logical_bytes": 4501504
+  },
+  "rounds": 12,
+  "measurement": "Includes CLI process startup and local warm filesystem caches. No latency guarantee.",
+  "milliseconds": {
+    "snapshot": {
+      "samples": [
+        25.114,
+        26.754,
+        27.092,
+        29.714,
+        25.6,
+        29.991,
+        24.901,
+        30.742,
+        29.393,
+        29.587,
+        29.598,
+        31.192
+      ],
+      "median": 29.490000000000002,
+      "min": 24.901,
+      "max": 31.192
+    },
+    "branch": {
+      "samples": [
+        30.892,
+        35.321,
+        16.299,
+        18.277,
+        20.845,
+        18.777,
+        16.683,
+        61.946,
+        17.643,
+        18.359,
+        20.997,
+        16.574
+      ],
+      "median": 18.568,
+      "min": 16.299,
+      "max": 61.946
+    },
+    "restore": {
+      "samples": [
+        16.846,
+        18.574,
+        17.223,
+        17.038,
+        16.38,
+        17.878,
+        19.184,
+        129.642,
+        19.988,
+        21.399,
+        25.117,
+        18.202
+      ],
+      "median": 18.388,
+      "min": 16.38,
+      "max": 129.642
+    }
+  },
+  "storage": {
+    "includes_unreferenced_objects": true,
+    "objects": 45,
+    "referenced_logical_bytes": 58519566,
+    "stored_bytes": 4238646
+  },
+  "storage_note": "Deduplicated snapshot store only; excludes materialized branch working copies and metadata."
+}

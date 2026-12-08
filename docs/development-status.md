@@ -1,13 +1,13 @@
 # Development status
 
-BranchState is public source under development. There is no public release, published package, marketplace listing, or production readiness claim. Windows, macOS, and Linux passed the [source build and test matrix for commit 0c9fbe0](https://github.com/Unique50101/branchstate/actions/runs/48052303491). The native-service acceptance evidence below is narrower than that matrix.
+BranchState is public source under development. There is no public release, published package, marketplace listing, or production readiness claim. Windows, macOS, and Linux passed the [source build and test matrix for commit a06dd52](https://github.com/Unique50101/branchstate/actions/runs/48058265965). The native-service acceptance evidence below is narrower than that matrix.
 
 | Area | Implemented and verified scope |
 |---|---|
 | CLI and isolation | Strict JSON/YAML config, read-only discovery hints, SQLite metadata, advisory lock, operation journal, protected branches, reversible archiving, and new-branch restore. BranchState does not switch Git or silently redirect an application. |
 | Storage | SHA-256/zstd object store with artifact deduplication, integrity checks, pinned snapshots, retention preview, safe garbage collection, and verified metadata backup. Metadata backups do not include snapshots or live data. |
 | Local files and SQLite | Managed copies, WAL-aware SQLite backup, verified restoration, and plaintext portable bundles. Ordinary artifact diff and three-way preview do not apply changes. A separate SQLite query compares schema identifiers and counts keyed-row changes without returning values. |
-| Compose | `compose plan` gives each isolated branch a stable project name. [`compose render`](compose.md) emits a no-network, read-only job for an explicit local-files mount and a digest-pinned image; it never talks to Docker. |
+| Compose | `compose plan` gives each isolated branch a stable project name. [`compose render`](compose.md) emits a no-network, read-only job for an explicit local-files mount and a digest-pinned image; it never talks to Docker. The [Linux runtime test](https://github.com/Unique50101/branchstate/actions/runs/48058266224) passed for two separate containers, unchanged source data, and verified restore. |
 | PostgreSQL, Redis, Valkey | [Managed local adapters](native-services.md) use distinct working directories and temporary app-only credentials on authenticated loopback. `sql-diff` can detect changes to the rendered PostgreSQL schema without returning SQL. The [native acceptance script](../scripts/verify-native-workflow.py) passed on Linux with PostgreSQL 17.12, Redis 8.0.2 and Valkey 8.1.1. Native Windows/macOS service binaries were not tested. |
 | Recovery | An interrupted snapshot can be detected, aborted and retried. Unpublished staging is not treated as a working branch. This is not a verified power-loss guarantee or resumable rollback for all operations. |
 | Dashboard and local API | Read-only status, ancestry, archive, timeline, journal and storage. [Screenshots](../assets/screenshots/) show a real local workflow. |
@@ -19,4 +19,4 @@ BranchState is public source under development. There is no public release, publ
 - Encryption, automatic metadata restore, migration rehearsals, applied merges, broader recovery testing, agent orchestration and stronger host isolation.
 - Cross-platform installation from signed release artifacts, external package and marketplace validation, and a wider security and durability review.
 
-The figures in the [Linux benchmark](benchmark-linux.json) describe an earlier SQLite/files fixture, not native-server scalability. The [specification audit](spec-audit.md) is a historical baseline, not this living status. Use the [roadmap](../ROADMAP.md) and [stable release checklist](release-checklist.md) for remaining work.
+The [versioned benchmark evidence](benchmarks/) describes measured Linux SQLite/files fixtures, not native-server or Compose scalability. The [specification audit](spec-audit.md) is a historical baseline, not this living status. Use the [roadmap](../ROADMAP.md) and [stable release checklist](release-checklist.md) for remaining work.
