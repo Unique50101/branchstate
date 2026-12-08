@@ -50,6 +50,8 @@ enum Command {
     Project(ProjectCmd),
     #[command(subcommand)]
     Branch(BranchCmd),
+    #[command(subcommand)]
+    Compose(ComposeCmd),
     /// Switch the managed context only, not Git or user .env files.
     Checkout {
         name: String,
@@ -158,6 +160,14 @@ enum BranchCmd {
         snapshot: Option<String>,
         #[arg(long)]
         allow_nonatomic: bool,
+    },
+}
+#[derive(Subcommand)]
+enum ComposeCmd {
+    /// Preview a branch-scoped Docker Compose project name without running Docker.
+    Plan {
+        #[arg(long)]
+        branch: String,
     },
 }
 #[derive(Subcommand)]
@@ -310,6 +320,7 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                 }
                 Command::Branch(BranchCmd::Protect { name }) => e.protect_branch(name)?,
                 Command::Branch(BranchCmd::Inspect { name }) => e.inspect(name)?,
+                Command::Compose(ComposeCmd::Plan { branch }) => e.compose_plan(branch)?,
                 Command::Branch(BranchCmd::Create {
                     name,
                     from,

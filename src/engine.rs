@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -371,6 +372,34 @@ impl Engine {
             .collect::<Result<BTreeMap<_, _>>>()?;
         Ok(
             json!({"branch":branch,"resources":resource_paths,"protected":self.is_protected(&branch)?,"isolation":"separate paths; not a process sandbox"}),
+        )
+    }
+    /// Derive a stable namespace from the catalog rather than shell, Git, or user input.
+    pub fn compose_plan(&self, name: &str) -> Result<Value> {
+        let branch = self.branch(name)?;
+        ensure!(
+            branch.name != "main" && branch.generation != "source",
+            "Compose planning requires an isolated branch; main is not eligible"
+        );
+        let project_id = self.get("project_id")?;
+        ensure!(
+            valid_uuid(&project_id) && valid_uuid(&branch.id) && valid_uuid(&branch.generation),
+            "invalid project, branch, or generation identifier"
+        );
+        self.clean_journal()?;
+        safe_dir(&self.data.join("work").join(&branch.generation))?;
+        // Only lower-case hex, prefixed by a letter. The fixed-width inputs make
+        // this unambiguous and independent of both project and branch display names.
+        let digest = Sha256::digest(format!("branchstate-compose-v1:{project_id}:{}", branch.id));
+        let compose_name = format!("bs-{:x}", digest)[..43].to_owned();
+        let resources = self
+            .cfg
+            .order()?
+            .iter()
+            .map(|id| json!({"resource":id,"adapter":self.cfg.resources[id].adapter}))
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"branch":branch.name,"project_name":compose_name,"resources":resources,"docker_invoked":false,"compose_file_written":false,"scope":"namespace preview only; mounts, containers, and service isolation are not configured"}),
         )
     }
     fn clean_journal(&self) -> Result<()> {

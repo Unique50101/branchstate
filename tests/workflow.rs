@@ -62,6 +62,75 @@ fn rows(p: &Path) -> Vec<String> {
         .unwrap()
 }
 #[test]
+fn compose_names_are_distinct_stable_and_never_use_the_source() {
+    let first = fixture();
+    let second = fixture();
+    for d in [&first, &second] {
+        let p = d.path();
+        fs::write(p.join("compose.yml"), "invalid YAML: [").unwrap();
+        fs::write(p.join(".env"), "COMPOSE_PROJECT_NAME=not-a-branch\n").unwrap();
+        fs::write(
+            p.join("branchstate.yml"),
+            CONF.replace("path: demo.db", "path: demo.db\n    depends_on: [uploads]"),
+        )
+        .unwrap();
+        go(p, &["init"]);
+        go(
+            p,
+            &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+        );
+        go(p, &["branch", "create", "experiment", "--snapshot", "base"]);
+        go(p, &["branch", "create", "control", "--snapshot", "base"]);
+    }
+    let p = first.path();
+    fail(p, &["compose", "plan", "--branch", "main"], "not eligible");
+    fail(
+        p,
+        &["compose", "plan", "--branch", "unknown"],
+        "branch not found",
+    );
+    let plan = go(p, &["compose", "plan", "--branch", "experiment"]);
+    let name = plan["project_name"].as_str().unwrap();
+    assert_eq!(name.len(), 43);
+    assert!(name.starts_with("bs-") && name[3..].bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(plan["docker_invoked"], false);
+    assert_eq!(plan["compose_file_written"], false);
+    assert_eq!(plan["resources"][0]["resource"], "uploads");
+    assert_eq!(plan["resources"][1]["resource"], "database");
+    assert_ne!(
+        go(p, &["compose", "plan", "--branch", "control"])["project_name"],
+        name
+    );
+    assert_ne!(
+        go(
+            second.path(),
+            &["compose", "plan", "--branch", "experiment"]
+        )["project_name"],
+        name
+    );
+    go(p, &["branch", "rename", "experiment", "renamed"]);
+    assert_eq!(
+        go(p, &["compose", "plan", "--branch", "renamed"])["project_name"],
+        name
+    );
+    go(p, &["branch", "archive", "renamed", "--yes"]);
+    fail(p, &["compose", "plan", "--branch", "renamed"], "archived");
+    go(p, &["branch", "unarchive", "renamed"]);
+    assert_eq!(
+        go(p, &["compose", "plan", "--branch", "renamed"])["project_name"],
+        name
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("compose.yml")).unwrap(),
+        "invalid YAML: ["
+    );
+    assert_eq!(
+        fs::read_to_string(p.join(".env")).unwrap(),
+        "COMPOSE_PROJECT_NAME=not-a-branch\n"
+    );
+    assert_eq!(go(p, &["status"])["active"], "main");
+}
+#[test]
 fn branch_isolation_verified_restore_and_diff() {
     let d = fixture();
     let p = d.path();
