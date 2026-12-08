@@ -18,7 +18,9 @@ fn open(p: &Path) -> Result<Connection> {
     Ok(c)
 }
 
-fn schema(c: &Connection) -> Result<BTreeMap<(String, String), String>> {
+type Schema = BTreeMap<(String, String), String>;
+
+pub fn schema(c: &Connection) -> Result<Schema> {
     let mut stmt=c.prepare("select type,name,sql from sqlite_schema where sql is not null and name not glob 'sqlite_*' order by type,name limit 10001")?;
     let mut result = BTreeMap::new();
     let mut rows = stmt.query([])?;
@@ -51,16 +53,18 @@ pub fn compare(a: &Path, b: &Path, table: Option<&str>) -> Result<Value> {
             json!({"table":t,"before_rows":a.1.len(),"after_rows":b.1.len(),"added":added,"removed":removed,"changed":changed,"row_values_returned":false}),
         );
     }
-    let a = schema(&c1)?;
-    let b = schema(&c2)?;
-    let changes=a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter_map(|k|{
-        let x=a.get(k);let y=b.get(k);
-        if x==y{return None;}
-        Some(json!({"type":k.0,"name":k.1,"change":if x.is_none(){"added"}else if y.is_none(){"removed"}else{"modified"}}))
-    }).collect::<Vec<_>>();
+    let changes = schema_changes(&schema(&c1)?, &schema(&c2)?);
     Ok(
         json!({"changes":changes,"definitions_returned":false,"comparison":"stored SQLite schema SQL; formatting-only differences may appear as modified"}),
     )
+}
+
+pub fn schema_changes(a: &Schema, b: &Schema) -> Vec<Value> {
+    a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter_map(|k|{
+        let x=a.get(k);let y=b.get(k);
+        if x==y{return None;}
+        Some(json!({"type":k.0,"name":k.1,"change":if x.is_none(){"added"}else if y.is_none(){"removed"}else{"modified"}}))
+    }).collect()
 }
 
 type Shape = Vec<(String, i64)>;

@@ -1330,3 +1330,91 @@ fn metadata_restore_preview_reports_catalog_differences_and_missing_work_without
     assert_eq!(go(p, &["status"]), live_before);
     assert_eq!(fs::read(p.join("backup.sqlite3")).unwrap(), backup_before);
 }
+
+#[test]
+fn sqlite_migration_rehearsal_reports_schema_changes_without_applying_data_or_sql() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    fs::create_dir(p.join("migrations")).unwrap();
+    fs::write(p.join("migrations/change.sql"), "alter table messages add column note text default 'private-schema-default';\nupdate messages set body='private-row-after';\ncreate index note_idx on messages(note);").unwrap();
+    let r = go(
+        p,
+        &[
+            "migration",
+            "rehearse",
+            "base",
+            "--resource",
+            "database",
+            "--script",
+            "migrations/change.sql",
+        ],
+    );
+    assert_eq!(r["rolled_back"], true);
+    assert_eq!(r["integrity_checked"], true);
+    assert_eq!(r["schema_changes"].as_array().unwrap().len(), 2);
+    assert!(
+        r["schema_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "note_idx" && e["change"] == "added")
+    );
+    assert!(!r.to_string().contains("private-schema-default"));
+    assert!(!r.to_string().contains("private-row-after"));
+    assert_eq!(rows(&p.join("demo.db")), ["base"]);
+    go(p, &["restore", "base", "--new-branch", "unchanged"]);
+    let stored = Connection::open(resource(p, "unchanged", "database")).unwrap();
+    assert!(stored.prepare("select note from messages").is_err());
+    assert_eq!(rows(&resource(p, "unchanged", "database")), ["base"]);
+}
+
+#[test]
+fn sqlite_migration_refuses_external_writes_transactions_and_foreign_key_violations() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    go(
+        p,
+        &["snapshot", "create", "--name", "base", "--allow-nonatomic"],
+    );
+    let args = [
+        "migration",
+        "rehearse",
+        "base",
+        "--resource",
+        "database",
+        "--script",
+        "input.sql",
+    ];
+    for sql in [
+        "ATTACH DATABASE 'outside.sqlite' AS external;",
+        "VACUUM INTO 'outside.sqlite';",
+        "COMMIT;",
+        "PRAGMA writable_schema=ON;",
+        "CREATE TEMP TABLE elsewhere(value);",
+        "CREATE VIRTUAL TABLE search USING fts5(body);",
+    ] {
+        fs::write(p.join("input.sql"), sql).unwrap();
+        let output = app(p).args(args).output().unwrap();
+        assert!(!output.status.success(), "unexpected acceptance of {sql}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("outside.sqlite"));
+        assert!(!p.join("outside.sqlite").exists());
+    }
+    fs::write(p.join("input.sql"), "create table parent(id integer primary key); create table child(id references parent(id) deferrable initially deferred); insert into child values(46);").unwrap();
+    fail(p, &args, "foreign key check found a violation");
+    fs::write(
+        p.join("input.sql"),
+        "INSERT INTO not_a_table VALUES('must-not-appear-in-errors');",
+    )
+    .unwrap();
+    let output = app(p).args(args).output().unwrap();
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("must-not-appear-in-errors"));
+    assert_eq!(rows(&p.join("demo.db")), ["base"]);
+    assert_eq!(go(p, &["snapshot", "list"]).as_array().unwrap().len(), 1);
+}

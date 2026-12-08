@@ -3,6 +3,7 @@ mod cas;
 mod compose;
 mod config;
 mod engine;
+mod migration;
 mod portable;
 mod services;
 mod sqlite_diff;
@@ -92,6 +93,8 @@ enum Command {
         #[arg(long)]
         table: Option<String>,
     },
+    #[command(subcommand)]
+    Migration(MigrationCmd),
     /// Compare three snapshots without writing or merging resources.
     Merge {
         base: String,
@@ -115,6 +118,17 @@ enum Command {
 #[derive(Subcommand)]
 enum ConfigCmd {
     Validate,
+}
+#[derive(Subcommand)]
+enum MigrationCmd {
+    /// Run a trusted SQLite migration on a disposable snapshot copy and roll it back.
+    Rehearse {
+        snapshot: String,
+        #[arg(long)]
+        resource: String,
+        #[arg(long)]
+        script: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum ProjectCmd {
@@ -402,6 +416,11 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                     resource,
                     table,
                 } => e.sql_diff(before, after, resource, table.as_deref())?,
+                Command::Migration(MigrationCmd::Rehearse {
+                    snapshot,
+                    resource,
+                    script,
+                }) => e.rehearse_migration(snapshot, resource, script)?,
 
                 Command::Export {
                     snapshot, output, ..

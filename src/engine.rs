@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -1031,6 +1031,62 @@ impl Engine {
         Ok(
             json!({"base":base,"left":left,"right":right,"preview":true,"changes":entries,"conflicts":conflicts,"note":"artifact-level classifications only; no ancestry inference, structural conflict validation, or writes"}),
         )
+    }
+    pub fn rehearse_migration(
+        &self,
+        snapshot: &str,
+        resource: &str,
+        script: &Path,
+    ) -> Result<Value> {
+        config::id(resource)?;
+        ensure!(
+            self.cfg
+                .resources
+                .get(resource)
+                .is_some_and(|r| r.adapter == Adapter::Sqlite),
+            "migration rehearsal requires an SQLite resource"
+        );
+        let path = config::scoped(&self.root, script)?;
+        let meta = config::metadata(&path)?;
+        ensure!(
+            meta.is_file() && (1..=crate::migration::MAX_SCRIPT).contains(&meta.len()),
+            "migration script must be a nonempty project file no larger than 256 KiB"
+        );
+        let mut source = String::new();
+        File::open(path)?
+            .take(crate::migration::MAX_SCRIPT + 1)
+            .read_to_string(&mut source)
+            .context("migration script must be UTF-8")?;
+        ensure!(
+            !source.trim().is_empty() && source.len() as u64 <= crate::migration::MAX_SCRIPT,
+            "migration script is empty or exceeds its size limit"
+        );
+        let (_, _, m) = self.load(snapshot)?;
+        let entry = m
+            .entries
+            .iter()
+            .find(|e| e.resource == resource && e.adapter == Adapter::Sqlite)
+            .context("SQLite resource missing from snapshot")?;
+        ensure!(
+            entry.size <= crate::migration::MAX_DATABASE,
+            "SQLite snapshot exceeds the 128 MiB rehearsal limit"
+        );
+        let area = tempfile::tempdir_in(&self.data)?;
+        let database = area.path().join("rehearsal.sqlite3");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&database)?;
+        self.cas.read(
+            entry.hash.as_deref().context("SQLite artifact missing")?,
+            entry.size,
+            &mut file,
+        )?;
+        drop(file);
+        let mut result = crate::migration::rehearse(&database, &source)?;
+        result["snapshot"] = json!(snapshot);
+        result["resource"] = json!(resource);
+        Ok(result)
     }
     fn snapshot_pinned(&self, id: &str) -> Result<bool> {
         let found: i64 = self.db.query_row(
