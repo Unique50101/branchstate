@@ -24,4 +24,7 @@ jobs:
       - run: npm --prefix packages/dashboard test
       - run: cargo +stable fmt --check
       - run: cargo +stable test --locked
+      - name: Verify the local integrations against the compiled CLI
+        if: runner.os == 'Linux'
+        run: bash scripts/test-integrations.sh target/debug/branchstate
       - run: cargo +stable build --release --locked
