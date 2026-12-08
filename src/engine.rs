@@ -1,0 +1,858 @@
+use crate::{
+    artifacts,
+    cas::{Cas, sync_dir},
+    config::{self, Adapter, Config},
+};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: usize = 20000;
+const TOTAL: u64 = 4 * 1024 * 1024 * 1024;
+const SQL: &str = "
+create table settings(key text primary key, val text not null);
+create table snapshots(id text primary key, name text unique not null, branch text not null, created integer not null, manifest text not null);
+create table branches(id text primary key, name text unique not null, parent text, source_snapshot text references snapshots(id), generation text not null);
+create table operations(id text primary key, kind text not null, target text not null, status text not null, started integer not null, finished integer);
+pragma user_version=1;";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub resource: String,
+    pub path: String,
+    pub adapter: Adapter,
+    pub hash: Option<String>,
+    pub size: u64,
+    pub executable: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u32,
+    pub consistency: String,
+    pub git_commit: Option<String>,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct Branch {
+    pub name: String,
+    pub id: String,
+    pub parent: Option<String>,
+    pub source_snapshot: Option<String>,
+    pub generation: String,
+}
+
+pub struct Engine {
+    root: PathBuf,
+    data: PathBuf,
+    cfg: Config,
+    pub db: Connection,
+    cas: Cas,
+    _lock: File,
+}
+fn uuid() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+fn valid_uuid(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn mkdir_private(p: &Path) -> Result<()> {
+    let mut b = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(p)?;
+    Ok(())
+}
+
+pub fn init(root: &Path, cfg_file: &Path) -> Result<Value> {
+    let root = root.canonicalize()?;
+    let cfg = Config::parse(cfg_file)?;
+    let data = root.join(".branchstate");
+    mkdir_private(&data)
+        .context("initialize a new .branchstate directory (existing state is never overwritten)")?;
+    for s in ["objects", "work"] {
+        mkdir_private(&data.join(s))?;
+    }
+    let lp = data.join("lock");
+    OpenOptions::new().write(true).create_new(true).open(&lp)?;
+    let mut db = Connection::open(data.join("meta.sqlite3"))?;
+    let tx = db.transaction()?;
+    tx.execute_batch(SQL)?;
+    let pid = uuid();
+    tx.execute("insert into settings values ('project_id',?1),('project_name',?2),('active','main'),('resources',?3)",params![pid,cfg.project.name,serde_json::to_string(&cfg.resources)?])?;
+    tx.execute(
+        "insert into branches values (?1,'main',null,null,'source')",
+        [uuid()],
+    )?;
+    tx.commit()?;
+    sync_dir(&data)?;
+    sync_dir(&root)?;
+    Ok(json!({"project":cfg.project.name,"id":pid,"active":"main"}))
+}
+
+fn safe_dir(p: &Path) -> Result<()> {
+    ensure!(
+        config::metadata(p)?.is_dir(),
+        "expected an owned directory: {}",
+        p.display()
+    );
+    Ok(())
+}
+
+impl Engine {
+    pub fn open(root: &Path, cfg_file: &Path) -> Result<Self> {
+        let root = root.canonicalize()?;
+        let cfg = Config::parse(cfg_file)?;
+        let data = root.join(".branchstate");
+        safe_dir(&data).context("run branchstate init first")?;
+        for s in ["objects", "work"] {
+            safe_dir(&data.join(s))?;
+        }
+        for s in ["lock", "meta.sqlite3"] {
+            ensure!(
+                config::metadata(&data.join(s))?.is_file(),
+                "unsafe state file"
+            );
+        }
+        for s in [
+            "meta.sqlite3-journal",
+            "meta.sqlite3-wal",
+            "meta.sqlite3-shm",
+        ] {
+            let p = data.join(s);
+            match fs::symlink_metadata(&p) {
+                Ok(_) => ensure!(config::metadata(&p)?.is_file(), "unsafe metadata sidecar"),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(data.join("lock"))?;
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .context("another BranchState operation is active")?;
+        let db = Connection::open_with_flags(
+            data.join("meta.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        db.execute_batch("pragma foreign_keys=on; pragma synchronous=FULL;")?;
+        ensure!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1,
+            "unsupported metadata version"
+        );
+        let e = Self {
+            root,
+            data: data.clone(),
+            cfg,
+            db,
+            cas: Cas(data.join("objects")),
+            _lock: lock,
+        };
+        ensure!(
+            e.get("project_name")? == e.cfg.project.name
+                && e.get("resources")? == serde_json::to_string(&e.cfg.resources)?,
+            "configuration changed after project initialization; use the original resource configuration (config migrations aren't supported)"
+        );
+        Ok(e)
+    }
+    fn get(&self, key: &str) -> Result<String> {
+        Ok(self
+            .db
+            .query_row("select val from settings where key=?1", [key], |r| r.get(0))?)
+    }
+    pub fn active(&self) -> Result<String> {
+        self.get("active")
+    }
+    fn read_journal(&self) -> Result<Vec<Value>> {
+        let mut s=self.db.prepare("select id,kind,target,status,started,finished from operations order by rowid desc limit 200")?;
+        let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"target":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"started":r.get::<_,i64>(4)?,"finished":r.get::<_,Option<i64>>(5)?})))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn branch(&self, name: &str) -> Result<Branch> {
+        config::id(name)?;
+        self.db
+            .query_row(
+                "select name,id,parent,source_snapshot,generation from branches where name=?1",
+                [name],
+                row_branch,
+            )
+            .optional()?
+            .context("branch not found")
+    }
+    pub fn branches(&self) -> Result<Vec<Branch>> {
+        let mut stmt = self.db.prepare(
+            "select name,id,parent,source_snapshot,generation from branches order by rowid",
+        )?;
+        Ok(stmt
+            .query_map([], row_branch)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    fn path_for(&self, branch: &Branch, id: &str) -> Result<PathBuf> {
+        let r = &self.cfg.resources[id];
+        if branch.generation == "source" {
+            return config::scoped(&self.root, &r.path);
+        }
+        ensure!(
+            valid_uuid(&branch.generation),
+            "invalid generation identifier"
+        );
+        let base = self.data.join("work").join(&branch.generation);
+        safe_dir(&base)?;
+        let p = base.join(if r.adapter == Adapter::Sqlite {
+            format!("{id}.sqlite3")
+        } else {
+            id.to_owned()
+        });
+        config::metadata(&p)?;
+        Ok(p)
+    }
+    pub fn inspect(&self, name: &str) -> Result<Value> {
+        let branch = self.branch(name)?;
+        let resource_paths = self
+            .cfg
+            .resources
+            .keys()
+            .map(|id| Ok((id.clone(), self.path_for(&branch, id)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        Ok(
+            json!({"branch":branch,"resources":resource_paths,"isolation":"separate paths; not a process sandbox"}),
+        )
+    }
+    fn clean_journal(&self) -> Result<()> {
+        let n: i64 = self.db.query_row(
+            "select count(*) from operations where status='running'",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            n == 0,
+            "interrupted operation: run recover list, then recover abort <id>"
+        );
+        Ok(())
+    }
+    fn begin(&self, kind: &str, target: &str) -> Result<String> {
+        self.clean_journal()?;
+        let id = uuid();
+        self.db.execute(
+            "insert into operations(id,kind,target,status,started) values (?1,?2,?3,'running',?4)",
+            params![id, kind, target, now()],
+        )?;
+        Ok(id)
+    }
+    fn failed(&self, op: &str) {
+        let _ = self.db.execute(
+            "update operations set status='failed',finished=?2 where id=?1 and status='running'",
+            params![op, now()],
+        );
+    }
+    pub fn journal(&self) -> Result<Value> {
+        Ok(json!(self.read_journal()?))
+    }
+    pub fn recover(&self, op: &str) -> Result<Value> {
+        ensure!(valid_uuid(op), "invalid operation identifier");
+        let n = self.db.execute(
+            "update operations set status='aborted',finished=?2 where id=?1 and status='running'",
+            params![op, now()],
+        )?;
+        ensure!(n == 1, "no interrupted operation with that ID");
+        Ok(
+            json!({"id":op,"status":"aborted","note":"published branches unchanged; unreferenced staging retained"}),
+        )
+    }
+    fn capture(&self, b: &Branch) -> Result<Manifest> {
+        let mut manifest = Manifest {
+            version: 1,
+            consistency: if self.cfg.resources.len() > 1 {
+                "per-resource; not atomic across resources"
+            } else {
+                "single resource; filesystem needs quiesced writers"
+            }
+            .into(),
+            git_commit: git(&self.root, "HEAD"),
+            entries: vec![],
+        };
+        let mut total = 0;
+        for id in self.cfg.order()? {
+            let r = &self.cfg.resources[&id];
+            let source = self.path_for(b, &id)?;
+            match r.adapter {
+                Adapter::LocalFiles => {
+                    ensure!(
+                        config::metadata(&source)?.is_dir(),
+                        "local-files resource must be a directory: {id}"
+                    );
+                    self.capture_tree(
+                        &id,
+                        &source,
+                        Path::new(""),
+                        &mut manifest.entries,
+                        &mut total,
+                        0,
+                    )?;
+                }
+                Adapter::Sqlite => {
+                    ensure!(
+                        config::metadata(&source)?.is_file(),
+                        "SQLite resource must be a file: {id}"
+                    );
+                    for suffix in ["-wal", "-shm", "-journal"] {
+                        let mut n = source.as_os_str().to_owned();
+                        n.push(suffix);
+                        let n = PathBuf::from(n);
+                        match fs::symlink_metadata(&n) {
+                            Ok(_) => {
+                                ensure!(config::metadata(&n)?.is_file(), "unsafe SQLite sidecar")
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                    let temp = tempfile::tempdir_in(&self.data)?;
+                    let dest = temp.path().join("snapshot.sqlite3");
+                    artifacts::capture_sqlite(&source, &dest)?;
+                    let (hash, size) = self.cas.put(&dest)?;
+                    total = total.checked_add(size).context("snapshot size overflow")?;
+                    ensure!(total <= TOTAL, "snapshot exceeds 4 GiB limit");
+                    manifest.entries.push(Entry {
+                        resource: id,
+                        path: String::new(),
+                        adapter: r.adapter,
+                        hash: Some(hash),
+                        size,
+                        executable: false,
+                    });
+                }
+            }
+        }
+        validate(&manifest, &self.cfg)?;
+        Ok(manifest)
+    }
+    fn capture_tree(
+        &self,
+        id: &str,
+        root: &Path,
+        rel: &Path,
+        entries: &mut Vec<Entry>,
+        total: &mut u64,
+        depth: usize,
+    ) -> Result<()> {
+        ensure!(
+            depth <= 48 && entries.len() < LIMIT,
+            "snapshot exceeds the depth or entry limit"
+        );
+        let p = root.join(rel);
+        let m = config::metadata(&p)?;
+        ensure!(
+            m.is_file() || m.is_dir(),
+            "only ordinary files and directories can be captured"
+        );
+        let portable = if rel.as_os_str().is_empty() {
+            String::new()
+        } else {
+            config::path(rel)?;
+            config::portable(rel)
+        };
+        let mut e = Entry {
+            resource: id.into(),
+            path: portable,
+            adapter: Adapter::LocalFiles,
+            hash: None,
+            size: 0,
+            executable: false,
+        };
+        if m.is_file() {
+            ensure!(
+                m.len() <= crate::cas::MAX,
+                "file exceeds the 512 MiB artifact limit"
+            );
+            let (hash, size) = self.cas.put(&p)?;
+            let after = config::metadata(&p)?;
+            ensure!(
+                after.len() == m.len() && size == m.len() && after.modified()? == m.modified()?,
+                "file changed during capture; stop writers and retry"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                e.executable = m.permissions().mode() & 0o100 != 0;
+            }
+            *total = total.checked_add(size).context("snapshot size overflow")?;
+            ensure!(*total <= TOTAL, "snapshot exceeds 4 GiB limit");
+            e.hash = Some(hash);
+            e.size = size;
+            entries.push(e);
+        } else {
+            entries.push(e);
+            let mut names = vec![];
+            for ent in fs::read_dir(&p)? {
+                ensure!(names.len() < LIMIT, "directory contains too many entries");
+                names.push(ent?.file_name());
+            }
+            names.sort();
+            for n in names {
+                self.capture_tree(id, root, &rel.join(n), entries, total, depth + 1)?;
+            }
+            ensure!(
+                config::metadata(&p)?.modified()? == m.modified()?,
+                "directory changed during capture; stop writers and retry"
+            );
+        }
+        Ok(())
+    }
+    pub fn snapshot(&mut self, branch: &str, name: &str, allow_nonatomic: bool) -> Result<Value> {
+        config::id(name)?;
+        let b = self.branch(branch)?;
+        ensure!(
+            allow_nonatomic || self.cfg.resources.len() < 2,
+            "multi-resource capture is not atomic; stop writers and pass --allow-nonatomic"
+        );
+        let exists: i64 = self.db.query_row(
+            "select count(*) from snapshots where name=?1",
+            [name],
+            |r| r.get(0),
+        )?;
+        ensure!(exists == 0, "snapshot name already exists");
+        let op = self.begin("snapshot", name)?;
+        let result = (|| {
+            let m = self.capture(&b)?;
+            self.verify_manifest(&m)?;
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "insert into snapshots values (?1,?2,?3,?4,?5)",
+                params![op, name, branch, now(), serde_json::to_string(&m)?],
+            )?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(
+                json!({"id":op,"name":name,"verified":true,"consistency":m.consistency,"entries":m.entries.len(),"bytes":m.entries.iter().map(|e|e.size).sum::<u64>()}),
+            )
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+    fn load(&self, name: &str) -> Result<(String, String, Manifest)> {
+        config::id(name)?;
+        let (a, b, c) = self
+            .db
+            .query_row(
+                "select id,branch,manifest from snapshots where name=?1",
+                [name],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .context("snapshot not found")?;
+        let m = serde_json::from_str(&c).context("invalid stored manifest")?;
+        validate(&m, &self.cfg)?;
+        Ok((a, b, m))
+    }
+    pub fn snap_inspect(&self, name: &str) -> Result<Value> {
+        let (id, b, m) = self.load(name)?;
+        Ok(json!({"id":id,"branch":b,"name":name,"manifest":m}))
+    }
+    fn verify_manifest(&self, m: &Manifest) -> Result<()> {
+        validate(m, &self.cfg)?;
+        let mut seen = BTreeSet::new();
+        for e in &m.entries {
+            if let Some(h) = &e.hash
+                && seen.insert((h, e.size))
+            {
+                self.cas.read(h, e.size, &mut io::sink())?;
+            }
+        }
+        Ok(())
+    }
+    pub fn verify(&self, name: &str) -> Result<Value> {
+        let (id, _, m) = self.load(name)?;
+        self.verify_manifest(&m)?;
+        Ok(json!({"id":id,"name":name,"verified":true,"entries":m.entries.len()}))
+    }
+    fn materialize(&self, m: &Manifest, generation: &str) -> Result<()> {
+        self.verify_manifest(m)?;
+        let root = self.data.join("work").join(generation);
+        mkdir_private(&root)?;
+        for e in &m.entries {
+            let target = if e.adapter == Adapter::Sqlite {
+                root.join(format!("{}.sqlite3", e.resource))
+            } else if e.path.is_empty() {
+                root.join(&e.resource)
+            } else {
+                root.join(&e.resource).join(&e.path)
+            };
+            if let Some(h) = &e.hash {
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)?;
+                self.cas.read(h, e.size, &mut f)?;
+                #[cfg(unix)]
+                if e.executable {
+                    use std::os::unix::fs::PermissionsExt;
+                    f.set_permissions(fs::Permissions::from_mode(0o700))?;
+                }
+                f.sync_all()?;
+                if e.adapter == Adapter::Sqlite {
+                    artifacts::verify_sqlite(&target)?;
+                }
+            } else {
+                mkdir_private(&target)?;
+            }
+        }
+        for e in m.entries.iter().rev().filter(|e| e.hash.is_none()) {
+            let target = if e.path.is_empty() {
+                root.join(&e.resource)
+            } else {
+                root.join(&e.resource).join(&e.path)
+            };
+            sync_dir(&target)?;
+        }
+        sync_dir(&root)?;
+        sync_dir(&self.data.join("work"))?;
+        Ok(())
+    }
+    pub fn branch_create(
+        &mut self,
+        name: &str,
+        from: Option<&str>,
+        snap: Option<&str>,
+        allow_nonatomic: bool,
+        kind: &str,
+    ) -> Result<Value> {
+        config::id(name)?;
+        ensure!(
+            name != "main" && self.branch(name).is_err(),
+            "branch already exists or is protected"
+        );
+        self.clean_journal()?;
+        let temporary;
+        let snap = match snap {
+            Some(s) => s,
+            None => {
+                let source = match from {
+                    Some(x) => x.to_owned(),
+                    None => self.active()?,
+                };
+                temporary = format!("base-{}", uuid());
+                self.snapshot(&source, &temporary, allow_nonatomic)?;
+                &temporary
+            }
+        };
+        let (sid, parent, m) = self.load(snap)?;
+        let op = self.begin(kind, name)?;
+        let result = (|| {
+            self.materialize(&m, &op)?;
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "insert into branches values (?1,?2,?3,?4,?5)",
+                params![uuid(), name, parent, sid, op],
+            )?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            self.inspect(name)
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+    pub fn checkout(&self, branch: &str, preview: bool) -> Result<Value> {
+        let state = self.inspect(branch)?;
+        if !preview {
+            self.clean_journal()?;
+            self.db
+                .execute("update settings set val=?1 where key='active'", [branch])?;
+        }
+        Ok(
+            json!({"preview":preview,"environment":state,"git_changed":false,"env_files_changed":false}),
+        )
+    }
+    pub fn diff(&self, a: &str, b: &str) -> Result<Value> {
+        let (_, _, m1) = self.load(a)?;
+        let (_, _, m2) = self.load(b)?;
+        let groups = |m: Manifest| {
+            m.entries
+                .into_iter()
+                .map(|e| ((e.resource.clone(), e.path.clone()), e))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let x = groups(m1);
+        let y = groups(m2);
+        let keys = x.keys().chain(y.keys()).collect::<BTreeSet<_>>();
+        let entries=keys.into_iter().filter_map(|key| {
+            let before=x.get(key);let after=y.get(key);
+            if before==after{return None;}
+            Some(json!({"resource":key.0,"path":key.1,"change":if before.is_none(){"added"}else if after.is_none(){"removed"}else{"modified"},"before":before,"after":after}))
+        }).collect::<Vec<_>>();
+        Ok(json!({"from":a,"to":b,"changes":entries,"database_diff":"artifact-level only"}))
+    }
+    pub fn merge_preview(&self, base: &str, left: &str, right: &str) -> Result<Value> {
+        let index = |m: Manifest| {
+            m.entries
+                .into_iter()
+                .map(|e| ((e.resource.clone(), e.path.clone()), e))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let bases = index(self.load(base)?.2);
+        let ours = index(self.load(left)?.2);
+        let theirs = index(self.load(right)?.2);
+        let keys = bases
+            .keys()
+            .chain(ours.keys())
+            .chain(theirs.keys())
+            .collect::<BTreeSet<_>>();
+        let entries=keys.into_iter().filter_map(|k|{
+            let b=bases.get(k); let o=ours.get(k); let t=theirs.get(k);
+            if o==b && t==b{return None;}
+            let class=if o==t{"same-change"}else if o==b{"right-only"}else if t==b{"left-only"}else{"conflict"};
+            Some(json!({"resource":k.0,"path":k.1,"classification":class,"adapter":o.or(t).or(b).map(|e|e.adapter)}))
+        }).collect::<Vec<_>>();
+        let conflicts = entries
+            .iter()
+            .filter(|r| r["classification"] == "conflict")
+            .count();
+        Ok(
+            json!({"base":base,"left":left,"right":right,"preview":true,"changes":entries,"conflicts":conflicts,"note":"artifact-level classifications only; no ancestry inference, structural conflict validation, or writes"}),
+        )
+    }
+    pub fn snapshot_delete(&mut self, name: &str) -> Result<Value> {
+        let (id, _, _) = self.load(name)?;
+        let n: i64 = self.db.query_row(
+            "select count(*) from branches where source_snapshot=?1",
+            [&id],
+            |r| r.get(0),
+        )?;
+        ensure!(n == 0, "snapshot is referenced by a branch");
+        let op = self.begin("snapshot-delete", name)?;
+        let result = (|| {
+            let tx = self.db.transaction()?;
+            ensure!(
+                tx.execute("delete from snapshots where id=?1", [&id])? == 1,
+                "snapshot not found"
+            );
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(json!({"name":name,"deleted":true,"objects_retained":true}))
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+    pub fn snapshots(&self) -> Result<Vec<Value>> {
+        let mut stmt = self
+            .db
+            .prepare("select id,name,branch,created,manifest from snapshots order by rowid desc")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (id, name, branch, created, manifest) = row?;
+            let m: Manifest = serde_json::from_str(&manifest)?;
+            validate(&m, &self.cfg)?;
+            out.push(json!({"name":name,"id":id,"branch":branch,"created":created,"consistency":m.consistency,"files":m.entries.iter().filter(|e|e.hash.is_some()).count(),"bytes":m.entries.iter().map(|e|e.size).sum::<u64>()}));
+        }
+        Ok(out)
+    }
+    pub fn storage(&self) -> Result<Value> {
+        let objects = self.cas.objects()?;
+        let snapshots = self.snapshots()?;
+        let logical = snapshots
+            .iter()
+            .filter_map(|s| s["bytes"].as_u64())
+            .sum::<u64>();
+        Ok(
+            json!({"objects":objects.len(),"stored_bytes":objects.iter().map(|o|o.1).sum::<u64>(),"referenced_logical_bytes":logical,"includes_unreferenced_objects":true}),
+        )
+    }
+    fn unreferenced_objects(&self) -> Result<Vec<(String, u64)>> {
+        self.clean_journal()?;
+        let mut used = BTreeSet::new();
+        for s in self.snapshots()? {
+            let m = self
+                .load(s["name"].as_str().context("invalid snapshot record")?)?
+                .2;
+            self.verify_manifest(&m)?;
+            used.extend(m.entries.into_iter().filter_map(|e| e.hash));
+        }
+        Ok(self
+            .cas
+            .objects()?
+            .into_iter()
+            .filter(|(h, _)| !used.contains(h))
+            .collect())
+    }
+    pub fn gc(&mut self, apply: bool) -> Result<Value> {
+        let candidates = self.unreferenced_objects()?;
+        let count = candidates.len();
+        let bytes = candidates.iter().map(|o| o.1).sum::<u64>();
+        if !apply {
+            return Ok(
+                json!({"dry_run":true,"unreferenced_objects":count,"reclaimable_bytes":bytes}),
+            );
+        }
+        let op = self.begin("storage-gc", "objects")?;
+        let result = (|| {
+            for (h, _) in candidates {
+                let p = self.data.join("objects").join(h);
+                ensure!(config::metadata(&p)?.is_file(), "unsafe object type");
+                fs::remove_file(p)?;
+            }
+            sync_dir(&self.data.join("objects"))?;
+            let tx = self.db.transaction()?;
+            succeed(&tx, &op)?;
+            tx.commit()?;
+            Ok(json!({"dry_run":false,"removed_objects":count,"reclaimed_bytes":bytes}))
+        })();
+        if result.is_err() {
+            self.failed(&op);
+        }
+        result
+    }
+    pub fn status(&self) -> Result<Value> {
+        Ok(
+            json!({"project":{"name":self.cfg.project.name,"id":self.get("project_id")?},"active":self.active()?,"git_commit":git(&self.root,"HEAD"),"branches":self.branches()?,"snapshots":self.snapshots()?,"operations":self.read_journal()?,"storage":self.storage()?}),
+        )
+    }
+}
+
+fn row_branch(r: &rusqlite::Row<'_>) -> rusqlite::Result<Branch> {
+    Ok(Branch {
+        name: r.get(0)?,
+        id: r.get(1)?,
+        parent: r.get(2)?,
+        source_snapshot: r.get(3)?,
+        generation: r.get(4)?,
+    })
+}
+fn succeed(tx: &rusqlite::Transaction<'_>, op: &str) -> Result<()> {
+    ensure!(
+        tx.execute(
+            "update operations set status='complete',finished=?2 where id=?1 and status='running'",
+            params![op, now()]
+        )? == 1,
+        "operation journal inconsistent"
+    );
+    Ok(())
+}
+
+fn validate(m: &Manifest, cfg: &Config) -> Result<()> {
+    ensure!(
+        m.version == 1 && m.entries.len() <= LIMIT,
+        "unsupported or oversized manifest"
+    );
+    let mut seen = BTreeMap::new();
+    let mut roots = BTreeSet::new();
+    let mut total = 0u64;
+    for e in &m.entries {
+        let r = cfg
+            .resources
+            .get(&e.resource)
+            .context("manifest references an unknown resource")?;
+        ensure!(r.adapter == e.adapter, "manifest adapter mismatch");
+        total = total
+            .checked_add(e.size)
+            .context("manifest size overflow")?;
+        ensure!(
+            total <= TOTAL && e.size <= crate::cas::MAX,
+            "unsupported artifact size"
+        );
+        if let Some(h) = &e.hash {
+            ensure!(
+                h.len() == 64
+                    && h.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "invalid artifact hash"
+            );
+        } else {
+            ensure!(e.size == 0 && !e.executable, "invalid directory entry");
+        }
+        if e.path.is_empty() {
+            ensure!(roots.insert(&e.resource), "duplicate resource root");
+            ensure!(
+                (e.adapter == Adapter::Sqlite) == e.hash.is_some(),
+                "invalid resource root"
+            );
+        } else {
+            ensure!(e.adapter == Adapter::LocalFiles, "unexpected SQLite path");
+            let p = Path::new(&e.path);
+            config::path(p)?;
+            ensure!(config::portable(p) == e.path, "noncanonical manifest path");
+            let parent = p.parent().context("missing entry parent")?;
+            ensure!(
+                seen.get(&(e.resource.as_str(), config::portable(parent).to_lowercase()))
+                    == Some(&true),
+                "manifest references a missing directory"
+            );
+        }
+        ensure!(
+            seen.insert(
+                (e.resource.as_str(), e.path.to_lowercase()),
+                e.hash.is_none()
+            )
+            .is_none(),
+            "duplicate or case-colliding snapshot path"
+        );
+    }
+    ensure!(
+        roots.len() == cfg.resources.len(),
+        "manifest missing resource roots"
+    );
+    Ok(())
+}
+
+fn git(root: &Path, rev: &str) -> Option<String> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--verify", rev])
+        .output()
+        .ok()?;
+    let x = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    if out.status.success()
+        && matches!(x.len(), 40 | 64)
+        && x.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        Some(x)
+    } else {
+        None
+    }
+}

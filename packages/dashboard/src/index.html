@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>BranchState | Workspace</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to workspace</a>
+  <div class="frame">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg class="brand-icon" aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none"><rect x="1" y="1" width="34" height="34" rx="8" fill="#e6f1e8"/><path d="M12 25V11m0 9h7c2.8 0 5-2.2 5-5v-3" stroke="#182a22" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="10" r="2.4" fill="#e6f1e8" stroke="#182a22" stroke-width="1.6"/><circle cx="12" cy="26" r="2.4" fill="#e6f1e8" stroke="#182a22" stroke-width="1.6"/><circle cx="24" cy="10" r="2.4" fill="#e6f1e8" stroke="#182a22" stroke-width="1.6"/></svg>
+        <div><strong>BranchState</strong><span>Unique Open Sources</span></div>
+      </div>
+      <p class="nav-label">WORKSPACE</p>
+      <nav aria-label="Dashboard sections" id="nav">
+        <a href="#overview" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span> Overview</a>
+        <a href="#branches"><span class="nav-icon" aria-hidden="true">⑂</span> Branches</a>
+        <a href="#snapshots"><span class="nav-icon" aria-hidden="true">◷</span> Snapshots</a>
+        <a href="#operations"><span class="nav-icon" aria-hidden="true">≋</span> Operations</a>
+        <a href="#storage"><span class="nav-icon" aria-hidden="true">▱</span> Storage</a>
+      </nav>
+      <div class="sidebar-foot"><span class="dot" aria-hidden="true"></span> Local dashboard <span class="foot-note">Read only</span></div>
+    </aside>
+    <main id="content" tabindex="-1">
+      <header class="top">
+        <div class="path">Projects <span aria-hidden="true">/</span> <strong id="crumb">Workspace</strong></div>
+        <div class="toolbar">
+          <span id="connection" class="offline"><span class="dot" aria-hidden="true"></span><span id="connection-text">Connecting</span></span>
+          <button id="refresh" type="button">↻&nbsp; Refresh</button>
+        </div>
+      </header>
+      <div class="workspace">
+        <section aria-labelledby="page-title" class="hero">
+          <div><p id="eyebrow" class="kicker">LOCAL WORKSPACE</p><h1 id="page-title">Workspace overview</h1><p id="subtitle">Branch ancestry, checkpoints, and storage for this project.</p></div>
+          <div id="active-summary" class="active-card" hidden><span>ACTIVE BRANCH</span><strong id="active-name"></strong><small id="project-id"></small></div>
+        </section>
+        <section aria-live="polite" id="notice" class="notice" role="status">Connecting to the BranchState engine…</section>
+        <div id="section-content" hidden></div>
+        <footer><div><span>BranchState</span> / Local developer preview</div><small id="updated"></small></footer>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
