@@ -1,9 +1,10 @@
-# Release checklist
+# Stable release checklist
 
-- [ ] Verify cross-platform CI on the exact commit and test installation in clean environments.
-- [ ] Produce per-platform SHA-256 sums and attach verified artifacts to a draft prerelease.
-- [ ] Review the planned public publisher/namespace before pushing; don't reuse an unrelated repository.
-- [ ] Measure a realistic multi-resource baseline, then publish documented hardware and datasets with p50/p95 results.
-- [ ] Verify core PostgreSQL, Redis and Compose against the acceptance spec before any stable tag.
-- [ ] Verify registry installs before listing packages on uniqueoss.com.
-- [ ] Review recovery and failure behavior beyond process interruption (disk pressure, filesystem crash, metadata corruption).
+The repository is public development source, not a release. Do not publish preview tags, releases, or packages while these gates are incomplete.
+
+- [ ] Verify cross-platform CI on the exact candidate commit and test installation in clean environments. A source matrix pass is not an installer pass.
+- [ ] Run version-matched PostgreSQL, Redis and Valkey acceptance checks, then verify Compose and application health against the full [historical acceptance specification](spec-audit.md).
+- [ ] Review hazards and failure recovery beyond process interruption: disk pressure, filesystem crashes, metadata corruption and credential isolation.
+- [ ] Record meaningful multi-resource measurements with the hardware, datasets, and p50/p95 latency. Label single-run measurements and avoid extrapolation.
+- [ ] Verify publisher rights, exact namespaces, signing and clean installation of the proposed stable artifacts. Produce SHA-256 sums for each platform.
+- [ ] Publish only after the verified stable gates pass. Confirm the platform listings and update the existing UniqueOSS directory only for installs actually verified.

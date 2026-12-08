@@ -1,0 +1,8 @@
+Types: deb
+URIs: https://snapshot.debian.org/archive/debian/20261208T000000Z/
+Suites: trixie
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+# Explicit historical freeze. This relaxes expiry, not signature or hash checks.
+Check-Valid-Until: no
