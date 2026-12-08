@@ -1249,3 +1249,84 @@ fn export_destinations_never_create_files_in_managed_or_source_storage() {
     );
     assert!(p.join("uploads-other/catalog.sqlite3").is_file());
 }
+
+#[test]
+fn metadata_restore_preview_reports_catalog_differences_and_missing_work_without_changing_state() {
+    let d = fixture();
+    let p = d.path();
+    go(p, &["init"]);
+    for snapshot in ["base", "backup-only"] {
+        go(
+            p,
+            &[
+                "snapshot",
+                "create",
+                "--name",
+                snapshot,
+                "--allow-nonatomic",
+            ],
+        );
+    }
+    let branch = go(p, &["branch", "create", "previous", "--snapshot", "base"]);
+    go(
+        p,
+        &["project", "backup-metadata", "--output", "backup.sqlite3"],
+    );
+    go(p, &["branch", "rename", "previous", "renamed"]);
+    go(p, &["branch", "create", "new-branch", "--snapshot", "base"]);
+    go(p, &["checkout", "new-branch"]);
+    go(p, &["snapshot", "delete", "backup-only", "--yes"]);
+    go(
+        p,
+        &[
+            "snapshot",
+            "create",
+            "--name",
+            "live-only",
+            "--allow-nonatomic",
+        ],
+    );
+    fs::remove_dir_all(
+        p.join(".branchstate/work")
+            .join(branch["branch"]["generation"].as_str().unwrap()),
+    )
+    .unwrap();
+    let live_before = go(p, &["status"]);
+    let backup_before = fs::read(p.join("backup.sqlite3")).unwrap();
+    let plan = go(
+        p,
+        &[
+            "project",
+            "preview-metadata-restore",
+            "--input",
+            "backup.sqlite3",
+        ],
+    );
+    assert_eq!(plan["restored"], false);
+    assert_eq!(
+        plan["active_branch"],
+        serde_json::json!({"live":"new-branch","backup":"main"})
+    );
+    assert_eq!(
+        plan["branches"]["only_in_live"],
+        serde_json::json!(["new-branch"])
+    );
+    assert_eq!(
+        plan["branches"]["name_changes"],
+        serde_json::json!([{"live":"renamed","backup":"previous"}])
+    );
+    assert_eq!(
+        plan["snapshots"]["only_in_live"],
+        serde_json::json!(["live-only"])
+    );
+    assert_eq!(
+        plan["snapshots"]["only_in_backup"],
+        serde_json::json!(["backup-only"])
+    );
+    assert_eq!(
+        plan["backup_working_directories_unavailable"],
+        serde_json::json!([{"kind":"branch","name":"previous"}])
+    );
+    assert_eq!(go(p, &["status"]), live_before);
+    assert_eq!(fs::read(p.join("backup.sqlite3")).unwrap(), backup_before);
+}

@@ -130,6 +130,11 @@ enum ProjectCmd {
         #[arg(long)]
         input: PathBuf,
     },
+    /// Compare a verified backup with the live catalog without applying it.
+    PreviewMetadataRestore {
+        #[arg(long)]
+        input: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum BranchCmd {
@@ -334,6 +339,9 @@ fn execute(cli: &Cli) -> Result<Option<Value>> {
                 }
                 Command::Project(ProjectCmd::VerifyMetadataBackup { input }) => {
                     e.verify_metadata_backup(&root.join(input))?
+                }
+                Command::Project(ProjectCmd::PreviewMetadataRestore { input }) => {
+                    e.preview_metadata_restore(&root.join(input))?
                 }
                 Command::Branch(BranchCmd::List) => json!(e.branches()?),
                 Command::Branch(BranchCmd::Archived) => json!(e.branches_by_archived(true)?),

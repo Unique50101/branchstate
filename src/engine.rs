@@ -1359,6 +1359,57 @@ impl Engine {
     }
 
     pub fn verify_metadata_backup(&self, input: &Path) -> Result<Value> {
+        self.with_verified_metadata_backup(input, |_, mut result| {
+            result["restored"] = json!(false);
+            result["scope"] = json!(
+                "backup catalog and referenced objects in this project; not a restore or a live resource check"
+            );
+            Ok(result)
+        })
+    }
+
+    pub fn preview_metadata_restore(&self, input: &Path) -> Result<Value> {
+        self.with_verified_metadata_backup(input, |backup, checked| {
+            let current = self.active()?;
+            Self::verify_branch_catalog(&self.db, &current)?;
+            let mut missing_work = Vec::new();
+            let has_directory = |generation: &str| {
+                valid_uuid(generation)
+                    && config::metadata(&self.data.join("work").join(generation))
+                        .is_ok_and(|meta| meta.is_dir())
+            };
+            let mut stmt = backup.prepare("select name,generation from branches where name != 'main' order by name")?;
+            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+                let (branch, generation) = row?;
+                if !has_directory(&generation) {
+                    missing_work.push(json!({"kind":"branch","name":branch}));
+                }
+            }
+            for (name, _) in self.cfg.resources.iter().filter(|(_, r)| r.adapter.service()) {
+                let generation: Option<String> = backup.query_row(
+                    "select val from settings where key=?1", [format!("service:{name}")], |r| r.get(0)
+                ).optional()?;
+                if generation.as_deref().is_some_and(|id| !has_directory(id)) {
+                    missing_work.push(json!({"kind":"native-service","name":name}));
+                }
+            }
+            Ok(json!({
+                "restored":false,
+                "active_branch":{"live":current,"backup":checked["active_branch"]},
+                "branches":catalog_name_delta(&self.db, backup, "select id,name from branches order by name")?,
+                "snapshots":catalog_name_delta(&self.db, backup, "select id,name from snapshots order by name")?,
+                "backup_working_directories_unavailable":missing_work,
+                "backup_interrupted_operations":checked["interrupted_operations"],
+                "scope":"branch and snapshot names and directory presence only; not a restore, settings diff, or live resource check"
+            }))
+        })
+    }
+
+    fn with_verified_metadata_backup<T>(
+        &self,
+        input: &Path,
+        inspect: impl FnOnce(&Connection, Value) -> Result<T>,
+    ) -> Result<T> {
         let parent = input
             .parent()
             .context("metadata backup must name a file")?
@@ -1401,14 +1452,10 @@ impl Engine {
                     == serde_json::to_string(&self.cfg.resources)?,
             "metadata backup resource configuration does not match"
         );
-        let mut result = self
+        let result = self
             .verify_catalog(&candidate)
             .context("metadata backup verification failed")?;
-        result["restored"] = json!(false);
-        result["scope"] = json!(
-            "backup catalog and referenced objects in this project; not a restore or a live resource check"
-        );
-        Ok(result)
+        inspect(&candidate, result)
     }
 
     fn verify_catalog(&self, db: &Connection) -> Result<Value> {
@@ -1543,6 +1590,40 @@ fn casefolded_path_prefix(path: &Path, base: &Path) -> bool {
 
 fn catalog_setting(db: &Connection, key: &str) -> Result<String> {
     Ok(db.query_row("select val from settings where key=?1", [key], |r| r.get(0))?)
+}
+
+fn catalog_name_delta(live: &Connection, backup: &Connection, query: &str) -> Result<Value> {
+    fn names(db: &Connection, query: &str) -> Result<BTreeMap<String, String>> {
+        let mut stmt = db.prepare(query)?;
+        Ok(stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    let live = names(live, query)?;
+    let backup = names(backup, query)?;
+    let mut live_only = live
+        .iter()
+        .filter_map(|(id, name)| (!backup.contains_key(id)).then_some(name))
+        .collect::<Vec<_>>();
+    let mut backup_only = backup
+        .iter()
+        .filter_map(|(id, name)| (!live.contains_key(id)).then_some(name))
+        .collect::<Vec<_>>();
+    let mut renamed = live
+        .iter()
+        .filter_map(|(id, name)| {
+            let old = backup.get(id)?;
+            (name != old).then_some((name, old))
+        })
+        .collect::<Vec<_>>();
+    live_only.sort_unstable();
+    backup_only.sort_unstable();
+    renamed.sort_unstable();
+    Ok(
+        json!({"only_in_live":live_only,"only_in_backup":backup_only,
+            "name_changes":renamed.into_iter().map(|(current, old)| json!({"live":current,"backup":old})).collect::<Vec<_>>()
+        }),
+    )
 }
 
 fn catalog_branch(db: &Connection, name: &str) -> Result<Branch> {
