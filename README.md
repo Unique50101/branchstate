@@ -2,7 +2,7 @@
 
 **Branch everything. Experiment without fear.** A local-first application-state branching toolkit from Unique Open Sources. BranchState snapshots SQLite and local files, with optional managed PostgreSQL, Redis and Valkey adapters. Restores go into separate writable environments without overwriting the source.
 
-**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The [source build and test matrix](https://github.com/Unique50101/branchstate/actions/runs/48058265965) for `a06dd52` passed on Linux, macOS and Windows. This does not verify installers or native-service operation on all three platforms.
+**Status: source under development; no public release.** This is not a production backup tool or a Git replacement. It needs no login, paid service or cloud account to run. The [source build and test matrix](https://github.com/uniqueopensource/branchstate/actions/runs/48058265965) for `a06dd52` passed on Linux, macOS and Windows. This does not verify installers or native-service operation on all three platforms.
 
 ## Quick start
 

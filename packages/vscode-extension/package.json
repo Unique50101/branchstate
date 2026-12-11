@@ -6,7 +6,7 @@
   "preview": true,
   "publisher": "uniqueoss",
   "license": "MIT",
-  "repository": {"type": "git", "url": "https://github.com/Unique50101/branchstate", "directory": "packages/vscode-extension"},
+  "repository": {"type": "git", "url": "https://github.com/uniqueopensource/branchstate", "directory": "packages/vscode-extension"},
   "engines": {"vscode": "^1.85.0"},
   "categories": ["Other"],
   "main": "./extension.js",

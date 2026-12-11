@@ -23,7 +23,7 @@
 
 | Surface | Exact proposed address or ID | Outcome |
 | -- | -- | -- |
-| GitHub | [Unique50101/branchstate](https://github.com/Unique50101/branchstate) | Root's GitHub API check returned 404; missing or unreadable, not reserved. |
+| GitHub | [Unique50101/branchstate](https://github.com/uniqueopensource/branchstate) | Root's GitHub API check returned 404; missing or unreadable, not reserved. |
 | npm (scoped alternative) | [@unique50101/branchstate](https://registry.npmjs.org/@unique50101%2fbranchstate) | Registry returned 404 on exact lookup; publishing rights and reservations unverified. |
 | npm (unscoped) | [branchstate](https://registry.npmjs.org/branchstate) | Registry returned 404 on the exact public lookup. |
 | crates.io | [branchstate](https://index.crates.io/br/an/branchstate) | crates.io sparse index returned 404. |

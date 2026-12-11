@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 license = "MIT"
 description = "Verified local snapshots and isolated application-state branches"
-repository = "https://github.com/Unique50101/branchstate"
+repository = "https://github.com/uniqueopensource/branchstate"
 
 [dependencies]
 anyhow = "1"

@@ -1,6 +1,6 @@
 # Reproducible benchmark evidence
 
-The [December 8 Linux run](2026-12-08-linux-a06dd52.json) measured the optimized CLI at commit [`a06dd52`](https://github.com/Unique50101/branchstate/commit/a06dd52d7a90426e15fe79b9486c8407dc1a0349). This is a synthetic development fixture: 32 files totaling 4 MiB, 10,000 SQLite rows, 12 rounds, and warm caches. Times include starting a fresh CLI process for each operation.
+The [December 8 Linux run](2026-12-08-linux-a06dd52.json) measured the optimized CLI at commit [`a06dd52`](https://github.com/uniqueopensource/branchstate/commit/a06dd52d7a90426e15fe79b9486c8407dc1a0349). This is a synthetic development fixture: 32 files totaling 4 MiB, 10,000 SQLite rows, 12 rounds, and warm caches. Times include starting a fresh CLI process for each operation.
 
 | Operation | Median | Range |
 |---|---:|---:|
@@ -17,4 +17,4 @@ cargo build --release --locked
 python3 scripts/benchmark.py target/release/branchstate --rounds 12
 ```
 
-The benchmark exercises local files and SQLite. The corresponding [three-platform build](https://github.com/Unique50101/branchstate/actions/runs/48058265965), [native-service fixture](https://github.com/Unique50101/branchstate/actions/runs/48058266219), and [container isolation fixture](https://github.com/Unique50101/branchstate/actions/runs/48058266224) are acceptance tests, not timing benchmarks.
+The benchmark exercises local files and SQLite. The corresponding [three-platform build](https://github.com/uniqueopensource/branchstate/actions/runs/48058265965), [native-service fixture](https://github.com/uniqueopensource/branchstate/actions/runs/48058266219), and [container isolation fixture](https://github.com/uniqueopensource/branchstate/actions/runs/48058266224) are acceptance tests, not timing benchmarks.
